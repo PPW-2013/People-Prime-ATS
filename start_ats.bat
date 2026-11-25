@@ -13,7 +13,7 @@ echo ----------------------------------------------------
 
 :: 2. Start Celery Worker in a new window
 echo [2/4] Starting Celery Background Task Worker...
-start "ATS Celery Worker" cmd /k "cd /d C:\ATS\backend && celery -A ats_backend worker --loglevel=info --pool=solo"
+start "ATS Celery Worker" cmd /k "cd /d C:\ATS\backend && celery -A ats_backend worker -Q default,ai_queue --loglevel=info --pool=solo"
 echo Celery Worker launched in background window.
 echo ----------------------------------------------------
 

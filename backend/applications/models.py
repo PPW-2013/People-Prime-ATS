@@ -64,9 +64,9 @@ class Application(models.Model):
 
     # AI Match fields (pgvector)
     job_embedding = VectorField(dimensions=2048, null=True, blank=True)
-    embedding_model = models.CharField(max_length=100, default='nvidia/nemotron-3-embed-1b')
+    embedding_model = models.CharField(max_length=100, default='nvidia/nemotron-3.5-embed-1b')
     embedding_dimension = models.IntegerField(default=2048)
-    embedding_version = models.CharField(max_length=50, default='nemotron-v1')
+    embedding_version = models.CharField(max_length=50, default='nemotron-v2')
     embedding_generated_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
@@ -207,9 +207,9 @@ class CareerPortalApplicant(models.Model):
     # Resume Embeddings (pgvector)
     resume_embedding = VectorField(dimensions=2048, null=True, blank=True)
     resume_content_hash = models.CharField(max_length=64, null=True, blank=True, db_index=True)
-    embedding_model = models.CharField(max_length=100, default='nvidia/nemotron-3-embed-1b')
+    embedding_model = models.CharField(max_length=100, default='nvidia/nemotron-3.5-embed-1b')
     embedding_dimension = models.IntegerField(default=2048)
-    embedding_version = models.CharField(max_length=50, default='nemotron-v1')
+    embedding_version = models.CharField(max_length=50, default='nemotron-v2')
     embedding_generated_at = models.DateTimeField(null=True, blank=True)
 
     # Foundit Candidate Tracking Fields

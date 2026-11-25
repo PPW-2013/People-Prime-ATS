@@ -6,8 +6,10 @@ import openai
 
 logger = logging.getLogger(__name__)
 
-# Model name: nvidia/nemotron-3-embed-1b
-MODEL_NAME = os.getenv('NVIDIA_EMBEDDING_MODEL', 'nvidia/nemotron-3-embed-1b')
+# Model name: nvidia/nemotron-3.5-embed-1b
+MODEL_NAME = os.getenv('NVIDIA_EMBEDDING_MODEL', 'nvidia/nemotron-3.5-embed-1b')
+EMBEDDING_MODEL = MODEL_NAME
+EMBEDDING_VERSION = "nemotron-v2"
 
 def get_openai_client() -> OpenAI:
     """

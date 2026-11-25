@@ -4,7 +4,7 @@ from django.db import transaction
 from django.utils import timezone
 from applications.models import Application, CareerPortalApplicant
 from applications.ai.service import build_job_description_text, process_applicant_ai_match
-from applications.ai.embeddings import generate_embedding
+from applications.ai.embeddings import generate_embedding, EMBEDDING_MODEL, EMBEDDING_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +40,9 @@ class Command(BaseCommand):
                 embedding_raw = generate_embedding(job_text, input_type="passage")
                 if embedding_raw is not None:
                     job.job_embedding = embedding_raw.tolist() if hasattr(embedding_raw, 'tolist') else list(embedding_raw)
-                    job.embedding_model = "nvidia/nemotron-3-embed-1b"
+                    job.embedding_model = EMBEDDING_MODEL
                     job.embedding_dimension = 2048
-                    job.embedding_version = "nemotron-v1"
+                    job.embedding_version = EMBEDDING_VERSION
                     job.embedding_generated_at = timezone.now()
                     job.save(update_fields=['job_embedding', 'embedding_model', 'embedding_dimension', 'embedding_version', 'embedding_generated_at', 'updated_at'])
                     processed_jobs += 1

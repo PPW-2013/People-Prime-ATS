@@ -8,7 +8,7 @@ from applications.ai.extractor import (
     extract_text_from_docx,
     extract_text_from_doc,
 )
-from applications.ai.embeddings import generate_embedding
+from applications.ai.embeddings import generate_embedding, EMBEDDING_MODEL, EMBEDDING_VERSION
 from applications.ai.scorer import calculate_match_score
 
 logger = logging.getLogger(__name__)
@@ -68,9 +68,9 @@ def process_applicant_ai_match(applicant_id: int) -> float:
             if job_embedding_raw is not None:
                 job_embedding = job_embedding_raw.tolist() if hasattr(job_embedding_raw, 'tolist') else list(job_embedding_raw)
                 job.job_embedding = job_embedding
-                job.embedding_model = "nvidia/nemotron-3-embed-1b"
+                job.embedding_model = EMBEDDING_MODEL
                 job.embedding_dimension = 2048
-                job.embedding_version = "nemotron-v1"
+                job.embedding_version = EMBEDDING_VERSION
                 job.embedding_generated_at = timezone.now()
                 job.save(update_fields=['job_embedding', 'embedding_model', 'embedding_dimension', 'embedding_version', 'embedding_generated_at', 'updated_at'])
                 logger.info(f"[AI Service] Generated and cached pgvector job embedding for Job ID={job.id}")
@@ -122,9 +122,9 @@ def process_applicant_ai_match(applicant_id: int) -> float:
             return None
             
         applicant.resume_embedding = resume_embedding
-        applicant.embedding_model = "nvidia/nemotron-3-embed-1b"
+        applicant.embedding_model = EMBEDDING_MODEL
         applicant.embedding_dimension = 2048
-        applicant.embedding_version = "nemotron-v1"
+        applicant.embedding_version = EMBEDDING_VERSION
         applicant.embedding_generated_at = timezone.now()
 
         # 4. Calculate Cosine Similarity Match Score (Semantic Score)
