@@ -876,6 +876,12 @@ def resolve_job_role_and_industry(job_application, creds):
     pos = (job_application.position or "").strip()
     pos_lower = pos.lower()
 
+    # Standard industry lookup helper
+    def get_standard_industry():
+        ind_id_raw = creds.get("industry_id") or creds.get("default_industry_id") or 140
+        ind_name = str(creds.get("industry_name") or creds.get("default_industry_name") or "Consumer Software").strip()
+        return int(str(ind_id_raw).strip()), ind_name
+
     # Network / Security / Firewall roles
     is_network_security = bool(re.search(r'\b(network|firewall|fortinet|cisco|security|cybersecurity)\b', pos_lower))
     if is_network_security:
@@ -885,27 +891,32 @@ def resolve_job_role_and_industry(job_application, creds):
         net_ind_id = creds.get("network_industry_id") or creds.get("industry_id")
         net_ind_name = creds.get("network_industry_name") or creds.get("industry_name")
 
-        if not net_role_id or not net_role_name or str(net_role_id).strip() == "734":
-            raise FounditValidationError(
-                f"Validation Error: Unresolved Foundit roleId for Network/Security role '{pos}'. "
-                "Cannot silently assign Software Engineer/Programmer (roleId 734). "
-                "Official Foundit master-data roleId for Network/Security roles must be confirmed and configured."
-            )
-        try:
-            r_id = int(str(net_role_id).strip())
-            i_id = int(str(net_ind_id).strip()) if net_ind_id else 140
-        except (ValueError, TypeError) as e:
-            raise FounditValidationError(f"Validation Error: Invalid role or industry ID: {e}")
-        return (
-            [{"roleId": r_id, "roleName": str(net_role_name).strip(), "functionName": str(net_func_name).strip()}],
-            [{"industryId": i_id, "industryName": str(net_ind_name or "IT").strip()}]
-        )
+        # Preserve confirmed industry mapping if available
+        industry_list = []
+        if net_ind_id and net_ind_name and str(net_ind_id).strip():
+            try:
+                i_id = int(str(net_ind_id).strip())
+                industry_list = [{"industryId": i_id, "industryName": str(net_ind_name).strip()}]
+            except (ValueError, TypeError):
+                ind_id, ind_name = get_standard_industry()
+                industry_list = [{"industryId": ind_id, "industryName": ind_name}]
+        else:
+            ind_id, ind_name = get_standard_industry()
+            industry_list = [{"industryId": ind_id, "industryName": ind_name}]
 
-    # Standard industry lookup helper
-    def get_standard_industry():
-        ind_id_raw = creds.get("industry_id") or creds.get("default_industry_id") or 140
-        ind_name = str(creds.get("industry_name") or creds.get("default_industry_name") or "Consumer Software").strip()
-        return int(str(ind_id_raw).strip()), ind_name
+        # If a verified, explicitly configured network role mapping exists (not generic 734), preserve it
+        if net_role_id and net_role_name and str(net_role_id).strip() != "734":
+            try:
+                r_id = int(str(net_role_id).strip())
+                return (
+                    [{"roleId": r_id, "roleName": str(net_role_name).strip(), "functionName": str(net_func_name).strip()}],
+                    industry_list
+                )
+            except (ValueError, TypeError) as e:
+                raise FounditValidationError(f"Validation Error: Invalid role or industry ID: {e}")
+
+        # If no valid network role mapping exists, return empty role list without blocking
+        return ([], industry_list)
 
     # Trainee roles (Official Foundit Master Data: roleId 733)
     is_trainee = bool(re.search(r'\b(trainee|intern)\b', pos_lower))
@@ -1052,27 +1063,32 @@ def resolve_job_role_and_industry(job_application, creds):
         ind_id_raw = creds.get("industry_id") or creds.get("default_industry_id")
         ind_name = creds.get("industry_name") or creds.get("default_industry_name")
 
-        if not role_id_raw or not role_name or not str(role_id_raw).strip():
-            raise FounditValidationError(
-                "Validation Error: Missing Foundit roleId / roleName configuration. "
-                "Foundit master data role values must be confirmed and configured."
-            )
-        if not ind_id_raw or not ind_name or not str(ind_id_raw).strip():
-            raise FounditValidationError(
-                "Validation Error: Missing Foundit industryId / industryName configuration. "
-                "Foundit master data industry values must be confirmed and configured."
-            )
+        # Industry mapping: preserve verified standard industry mapping for software/IT roles
+        industry_list = []
+        if ind_id_raw and ind_name and str(ind_id_raw).strip():
+            try:
+                ind_id = int(str(ind_id_raw).strip())
+                industry_list = [{"industryId": ind_id, "industryName": str(ind_name).strip()}]
+            except (ValueError, TypeError):
+                ind_id, ind_name_std = get_standard_industry()
+                industry_list = [{"industryId": ind_id, "industryName": ind_name_std}]
+        else:
+            ind_id, ind_name_std = get_standard_industry()
+            industry_list = [{"industryId": ind_id, "industryName": ind_name_std}]
 
-        try:
-            role_id = int(str(role_id_raw).strip())
-            ind_id = int(str(ind_id_raw).strip())
-        except (ValueError, TypeError):
-            raise FounditValidationError("Validation Error: Invalid Foundit roleId or industryId. Must be integers.")
+        # If a valid, explicitly configured software role mapping exists, preserve it
+        if role_id_raw and role_name and str(role_id_raw).strip():
+            try:
+                role_id = int(str(role_id_raw).strip())
+                return (
+                    [{"roleId": role_id, "roleName": str(role_name).strip(), "functionName": str(func_name).strip()}],
+                    industry_list
+                )
+            except (ValueError, TypeError):
+                raise FounditValidationError("Validation Error: Invalid Foundit roleId. Must be an integer.")
 
-        return (
-            [{"roleId": role_id, "roleName": str(role_name).strip(), "functionName": str(func_name).strip()}],
-            [{"industryId": ind_id, "industryName": str(ind_name).strip()}]
-        )
+        # If role mapping is missing, return empty role list without blocking publication
+        return ([], industry_list)
 
     # Non-IT Roles:
     # HR Manager (Official Foundit Master Data: roleId 781, Function: Human Resources)
@@ -1205,32 +1221,50 @@ def resolve_job_role_and_industry(job_application, creds):
                 )
         elif norm_pos in ambiguous_roles:
             # Role exists in master data but appears under multiple functions (e.g. 'Chemist', 'Civil Engineer')
-            # Without contextual function confirmation, fail safely with a controlled validation error.
-            amb_options = ambiguous_roles[norm_pos]
-            func_list = ", ".join(f"'{r['functionName']}' (roleId: {r['roleId']})" for r in amb_options[:4])
-            raise FounditValidationError(
-                f"Validation Error: Foundit job role '{pos}' is ambiguous across multiple official functions: {func_list}. "
-                "Foundit requires explicit role and function confirmation to publish."
+            # Per Foundit vendor specification, role mapping is optional: omit role rather than failing publication
+            logger.info(
+                f"[FounditJobMapper] Role '{pos}' is ambiguous across multiple official functions. "
+                "Omitting optional roleList."
             )
+            # Determine industry if explicit job industry is configured, else omit
+            explicit_ind_id = creds.get("job_industry_id") or creds.get("explicit_industry_id")
+            explicit_ind_name = creds.get("job_industry_name") or creds.get("explicit_industry_name")
+            if explicit_ind_id and explicit_ind_name and str(explicit_ind_id).strip():
+                try:
+                    c_ind_id = int(str(explicit_ind_id).strip())
+                    return ([], [{"industryId": c_ind_id, "industryName": str(explicit_ind_name).strip()}])
+                except (ValueError, TypeError) as e:
+                    raise FounditValidationError(f"Validation Error: Invalid explicit industry ID: {e}")
+            return ([], [])
 
-    # Other non-software roles (e.g. QA, HR, Finance)
+    # Other non-software or unmapped roles (e.g. Oracle EBS Projects Consultant, Senior Engineer, Legal, etc.)
+    # If confirmed custom role_id and role_name are explicitly configured, use them
     custom_role_id = creds.get("role_id")
     custom_role_name = creds.get("role_name")
-    if not custom_role_id or not custom_role_name or str(custom_role_id).strip() == "734":
-        raise FounditValidationError(
-            f"Validation Error: Unresolved Foundit roleId for role '{pos}'. "
-            "Cannot silently assign Software Engineer/Programmer (roleId 734) to unrelated roles. "
-            "Official Foundit master-data roleId for this role category must be confirmed and configured."
-        )
-    try:
-        r_id = int(str(custom_role_id).strip())
-        i_id = int(str(creds.get("industry_id") or 140).strip())
-    except (ValueError, TypeError) as e:
-        raise FounditValidationError(f"Validation Error: Invalid role or industry ID: {e}")
-    return (
-        [{"roleId": r_id, "roleName": str(custom_role_name).strip(), "functionName": str(creds.get("function_name") or "IT").strip()}],
-        [{"industryId": i_id, "industryName": str(creds.get("industry_name") or "Consumer Software").strip()}]
-    )
+    if custom_role_id and custom_role_name and str(custom_role_id).strip() != "734":
+        try:
+            r_id = int(str(custom_role_id).strip())
+            i_id = int(str(creds.get("industry_id") or 140).strip())
+            return (
+                [{"roleId": r_id, "roleName": str(custom_role_name).strip(), "functionName": str(creds.get("function_name") or "IT").strip()}],
+                [{"industryId": i_id, "industryName": str(creds.get("industry_name") or "Consumer Software").strip()}]
+            )
+        except (ValueError, TypeError) as e:
+            raise FounditValidationError(f"Validation Error: Invalid role or industry ID: {e}")
+
+    # Role mapping is optional on Foundit: omit roleList when no reliable master role is available.
+    # Do not silently assign Software Engineer/Programmer (734) or invent unverified IDs.
+    # If explicit job industry is configured, preserve it; otherwise omit industryList.
+    explicit_ind_id = creds.get("job_industry_id") or creds.get("explicit_industry_id")
+    explicit_ind_name = creds.get("job_industry_name") or creds.get("explicit_industry_name")
+    if explicit_ind_id and explicit_ind_name and str(explicit_ind_id).strip():
+        try:
+            c_ind_id = int(str(explicit_ind_id).strip())
+            return ([], [{"industryId": c_ind_id, "industryName": str(explicit_ind_name).strip()}])
+        except (ValueError, TypeError) as e:
+            raise FounditValidationError(f"Validation Error: Invalid explicit industry ID: {e}")
+
+    return ([], [])
 
 
 class FounditJobMapper:

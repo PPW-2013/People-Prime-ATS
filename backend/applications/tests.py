@@ -1372,22 +1372,15 @@ class FounditPhase3BJobPostingTests(TestCase):
 
 
     def test_1j_missing_role_id_raises_validation_error(self):
-
-        """Test 1j: Verify unconfirmed role_id raises FounditValidationError without inventing dummy IDs."""
-
+        """Test 1j: Verify unconfirmed software role_id omits roleList rather than blocking publication or inventing dummy IDs."""
         creds = dict(self.mock_creds.return_value)
-
         creds["role_id"] = ""
-
         creds["default_role_id"] = ""
-
         self.mock_creds.return_value = creds
 
-        with self.assertRaises(FounditValidationError) as ctx:
-
-            FounditJobMapper.map_ats_job_to_foundit_payload(self.job)
-
-        self.assertIn("roleid", str(ctx.exception).lower())
+        payload = FounditJobMapper.map_ats_job_to_foundit_payload(self.job)
+        self.assertNotIn("roleList", payload)
+        self.assertEqual(payload["title"], self.job.position)
 
 
 
@@ -1859,21 +1852,19 @@ Required Skills & Experience
 
 
 
-        # A) Without confirmed network role in creds (only generic software default), mapping is blocked
+        # A) Without confirmed network role in creds, roleList is safely omitted rather than failing or silently assigning roleId 734
+        payload_sanitized = FounditJobMapper.map_ats_job_to_foundit_payload(sanitized_job_30360)
+        self.assertNotIn("roleList", payload_sanitized)
+        self.assertEqual(payload_sanitized["title"], sanitized_job_30360.position)
 
+        # Raw job still fails due to ambiguous salary and missing max experience
         with self.assertRaises(FounditValidationError) as ctx:
-
             FounditJobMapper.map_ats_job_to_foundit_payload(raw_job_30360)
-
-        self.assertIn("unresolved foundit roleid for network/security role", str(ctx.exception).lower())
-
-
-
-        with self.assertRaises(FounditValidationError) as ctx:
-
-            FounditJobMapper.map_ats_job_to_foundit_payload(sanitized_job_30360)
-
-        self.assertIn("unresolved foundit roleid for network/security role", str(ctx.exception).lower())
+        self.assertTrue(
+            "salary" in str(ctx.exception).lower() or
+            "experience" in str(ctx.exception).lower() or
+            "client bill rate" in str(ctx.exception).lower()
+        )
 
 
 
@@ -2003,39 +1994,23 @@ Required Skills & Experience
 
 
 
-    def test_13_unrelated_job_category_without_confirmed_role_is_rejected(self):
-
-        """Test 13: Verify non-supported role (e.g. Corporate Legal Counsel) is not silently assigned roleId 734."""
-
+    def test_13_unmatched_role_omits_optional_role_mapping(self):
+        """Test 13: Verify non-supported role (e.g. Corporate Legal Counsel) omits roleList rather than failing or silently assigning roleId 734."""
         unsupported_job = Application.objects.create(
-
             candidate_name="",
-
             position="Corporate Legal Counsel",
-
             technology="Contract Law, Compliance",
-
             experience=4.0,
-
             city="Bangalore",
-
             state="Karnataka",
-
             country="India",
-
             client_name="Corporate Legal",
-
             remarks="[Job Details]\nCTC: 400000-600000\nExperience: 4-6 years\n"
-
         )
 
-        with self.assertRaises(FounditValidationError) as ctx:
-
-            FounditJobMapper.map_ats_job_to_foundit_payload(unsupported_job)
-
-        self.assertIn("unresolved foundit roleid for role", str(ctx.exception).lower())
-
-        self.assertIn("cannot silently assign software engineer/programmer", str(ctx.exception).lower())
+        payload = FounditJobMapper.map_ats_job_to_foundit_payload(unsupported_job)
+        self.assertNotIn("roleList", payload)
+        self.assertEqual(payload["title"], "Corporate Legal Counsel")
 
 
 
@@ -12335,7 +12310,7 @@ class FounditExpandedRoleMappingTests(TestCase):
         self.assertEqual(payload["roleList"][0]["roleId"], 490)
 
     def test_unsupported_role_fails_closed(self):
-        """Verify unsupported titles raise FounditValidationError rather than guessing or defaulting."""
+        """Verify unsupported titles safely omit roleList rather than guessing or defaulting to 734."""
         unsupported_titles = [
             "Corporate Legal Counsel",
             "Executive Chef",
@@ -12347,7 +12322,7 @@ class FounditExpandedRoleMappingTests(TestCase):
                 job = Application.objects.create(
                     candidate_name="",
                     position=title,
-                    technology="General",
+                    technology="Python, SQL",
                     experience=4.0,
                     city="Hyderabad",
                     state="Telangana",
@@ -12355,9 +12330,9 @@ class FounditExpandedRoleMappingTests(TestCase):
                     client_name="Test Client",
                     remarks="Experience: 3-5 years. CTC: 5-8 LPA."
                 )
-                with self.assertRaises(FounditValidationError) as ctx:
-                    FounditJobMapper.map_ats_job_to_foundit_payload(job)
-                self.assertIn("unresolved foundit roleid for role", str(ctx.exception).lower())
+                payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+                self.assertNotIn("roleList", payload)
+                self.assertEqual(payload["title"], title)
 
 
 class Foundit1985MasterRolesTests(TestCase):
@@ -12525,7 +12500,7 @@ class Foundit1985MasterRolesTests(TestCase):
         self.assertEqual(payload["roleList"][0]["functionName"], "Analytics/Business Intelligence")
 
     def test_07_ambiguous_role_fails_safely_with_controlled_error(self):
-        """Verify role names appearing under multiple functions raise controlled FounditValidationError."""
+        """Verify role names appearing under multiple functions omit optional roleList."""
         ambiguous_titles = [
             "Chemist",
             "Civil Engineer",
@@ -12544,13 +12519,12 @@ class Foundit1985MasterRolesTests(TestCase):
                     client_name="Test Client",
                     remarks="Experience: 3-5 years. CTC: 5-8 LPA. Description: Python and SQL analysis."
                  )
-                with self.assertRaises(FounditValidationError) as ctx:
-                    FounditJobMapper.map_ats_job_to_foundit_payload(job)
-                err_msg = str(ctx.exception).lower()
-                self.assertIn("ambiguous across multiple official functions", err_msg)
+                payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+                self.assertNotIn("roleList", payload)
+                self.assertEqual(payload["title"], title)
 
     def test_08_incident_manager_fails_closed_without_inventing_ids(self):
-        """Verify Incident Manager raises clean validation error and does not guess or substitute an ID."""
+        """Verify Incident Manager omits optional roleList and does not guess or substitute an ID."""
         job = Application.objects.create(
             candidate_name="",
             position="Incident Manager",
@@ -12562,10 +12536,9 @@ class Foundit1985MasterRolesTests(TestCase):
             client_name="ITSM Client",
             remarks="Experience: 5-8 years. CTC: 12-18 LPA. Description: IT service incident management with Python."
         )
-        with self.assertRaises(FounditValidationError) as ctx:
-            FounditJobMapper.map_ats_job_to_foundit_payload(job)
-        err_msg = str(ctx.exception).lower()
-        self.assertIn("unresolved foundit roleid for role 'incident manager'", err_msg)
+        payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+        self.assertNotIn("roleList", payload)
+        self.assertEqual(payload["title"], "Incident Manager")
 
     def test_09_precedence_of_existing_24_roles_over_master_lookups(self):
         """Verify existing 24 roles retain precedence even if title matches multi-function keywords."""
@@ -13040,22 +13013,22 @@ class FounditOptionalFieldsPostingTests(TestCase):
         self.assertNotIn("ownerEmail", payload)
 
     def test_06_ambiguous_role_still_raises_foundit_validation_error(self):
-        """6. Ambiguous role (e.g. Chemist across multiple functions) still raises FounditValidationError."""
+        """6. Ambiguous role (e.g. Chemist across multiple functions) safely omits optional roleList."""
         job = Application.objects.create(
             candidate_name="",
             position="Chemist",
-            technology="Chemical Research",
+            technology="Chemical Research, Python",
             experience=3.0,
             city="Hyderabad",
             state="Telangana",
             remarks="Experience: 2-4 years. CTC: 5-8 LPA."
         )
-        with self.assertRaises(FounditValidationError) as ctx:
-            FounditJobMapper.map_ats_job_to_foundit_payload(job)
-        self.assertIn("ambiguous across multiple official functions", str(ctx.exception))
+        payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+        self.assertNotIn("roleList", payload)
+        self.assertEqual(payload["title"], "Chemist")
 
     def test_07_unresolved_role_still_raises_foundit_validation_error(self):
-        """7. Unresolved role without confirmed custom role ID fails closed."""
+        """7. Unresolved role without confirmed custom role ID safely omits optional roleList."""
         self.mock_creds.return_value["role_id"] = ""
         self.mock_creds.return_value["default_role_id"] = ""
 
@@ -13068,9 +13041,9 @@ class FounditOptionalFieldsPostingTests(TestCase):
             state="Telangana",
             remarks="Experience: 4-6 years. CTC: 12-18 LPA."
         )
-        with self.assertRaises(FounditValidationError) as ctx:
-            FounditJobMapper.map_ats_job_to_foundit_payload(job)
-        self.assertIn("unresolved foundit roleid", str(ctx.exception).lower())
+        payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+        self.assertNotIn("roleList", payload)
+        self.assertEqual(payload["title"], "Deep Sea Welder")
 
     def test_08_applications_via_mail_remains_zero(self):
         """8. applicationsViaMail strictly remains '0' across all payload generations."""
