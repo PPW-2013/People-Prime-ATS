@@ -3350,7 +3350,7 @@ Python is a plus.
             state="Uttar Pradesh",
             country="India",
             remarks="""About Company:
-            Experience: 8-19 years
+            Experience: 8-18 years
 Our client is a Palo Alto-based AI infrastructure platform.
 
 Job Description:
@@ -12569,10 +12569,10 @@ class Foundit1985MasterRolesTests(TestCase):
         self.assertEqual(payload["roleList"][0]["functionName"], "Finance & Accounts")
 
     def test_10_ats_job_persistence_on_foundit_validation_failure(self):
-        """Verify that when Foundit validation fails (e.g. unverified industry or unsupported role), the ATS job persists."""
+        """Verify that when Foundit validation fails (e.g. missing job title), the ATS job persists."""
         job = Application.objects.create(
             candidate_name="",
-            position="Cardiologist",
+            position="",
              technology="Cardiology, Surgery",
             experience=8.0,
             city="Hyderabad",
@@ -12590,7 +12590,7 @@ class Foundit1985MasterRolesTests(TestCase):
 
         # Confirm the ATS job still exists in PostgreSQL database completely intact
         persisted_job = Application.objects.get(id=saved_job_id)
-        self.assertEqual(persisted_job.position, "Cardiologist")
+        self.assertEqual(persisted_job.position, "")
         self.assertEqual(persisted_job.client_name, "Apollo Hospitals")
         self.assertEqual(persisted_job.id, saved_job_id)
 
@@ -13165,4 +13165,381 @@ class FounditOptionalFieldsPostingTests(TestCase):
         has_max = "maxSalary" in payload
         self.assertEqual(has_min, has_max, "minSalary and maxSalary must be present or absent together")
         self.assertFalse(has_min)
+
+
+class FounditTechnicalSkillsAndExperienceTests(TestCase):
+    """
+    Dedicated test suite for:
+    1. Technical skills free-text preservation and canonical normalization
+    2. Comprehensive Foundit experience validation rules
+    """
+
+    def setUp(self):
+        self.patcher = patch(
+            "applications.integrations.foundit.mappers.get_foundit_credentials",
+            return_value={
+                "client_id": "test_client",
+                "client_secret": "test_secret",
+                "username": "test_user",
+                "password": "test_password",
+                "corp_id": "188533",
+                "recruiter_id": "1220898",
+                "channel_id": "1",
+                "sub_channel_id": "1",
+                "company_name": "People Prime Worldwide",
+                "owner_name": "Test Owner",
+                "owner_email": "owner@people-prime.com",
+                "default_company_name": "People Prime Worldwide",
+                "default_location_id": "6",
+                "default_location_name": "Hyderabad / Secunderabad, Telangana",
+                "default_industry_id": "140",
+                "default_industry_name": "Consumer Software",
+                "default_function_name": "IT",
+                "default_min_experience": "2",
+                "default_max_experience": "5",
+                "default_min_salary": "300000",
+                "default_max_salary": "600000",
+                "currency": "INR",
+                "default_currency_id": "1",
+                "default_salary_confidential": "1",
+                "api_key": "test_key",
+            }
+        )
+        self.mock_creds = self.patcher.start()
+
+    def tearDown(self):
+        self.patcher.stop()
+
+    # --- Technical Skills Tests ---
+
+    def test_known_taxonomy_skill_maps_to_canonical(self):
+        """Known taxonomy skills use existing canonical normalization."""
+        job = Application.objects.create(
+            candidate_name="",
+            position="Software Engineer",
+            technology="python, django, CELERY",
+            experience=2.0,
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            remarks="Experience: 2-5 years.\nCTC: 500000-800000."
+        )
+        payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+        skills = [s["skillName"] for s in payload["skillList"]]
+        self.assertIn("Python", skills)
+        self.assertIn("Django", skills)
+        self.assertIn("Celery", skills)
+
+    def test_unknown_skills_preserved_as_free_text_worksoft_sap_fiori(self):
+        """Unknown recruiter-entered skills (Worksoft, SAP GUI, Fiori) are preserved as free-text skills with skillId 0."""
+        job = Application.objects.create(
+            candidate_name="",
+            position="Worksoft Testing",
+            technology="Worksoft, SAP GUI, Fiori",
+            experience=3.0,
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            remarks="Experience: 3-6 years.\nCTC: 600000-900000."
+        )
+        payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+        self.assertIn("skillList", payload)
+        skill_names = [s["skillName"] for s in payload["skillList"]]
+        self.assertEqual(skill_names, ["Worksoft", "SAP GUI", "Fiori"])
+        for s in payload["skillList"]:
+            self.assertEqual(s["skillId"], 0)
+
+    def test_duplicate_and_case_insensitive_skills_removed(self):
+        """Duplicate and case-insensitive duplicate skills are removed, preserving only one instance."""
+        job = Application.objects.create(
+            candidate_name="",
+            position="QA Engineer",
+            technology="Worksoft, worksoft, WORKSOFT, Python, python",
+            experience=2.0,
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            remarks="Experience: 2-5 years.\nCTC: 400000-700000."
+        )
+        payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+        skill_names = [s["skillName"] for s in payload["skillList"]]
+        self.assertEqual(len(skill_names), 2)
+        self.assertEqual(set(s.lower() for s in skill_names), {"worksoft", "python"})
+
+    def test_empty_and_whitespace_skills_ignored(self):
+        """Empty, whitespace-only, and punctuation delimiters are ignored."""
+        job = Application.objects.create(
+            candidate_name="",
+            position="Systems Engineer",
+            technology="   ,  AutoCAD , ; ,,  ",
+            experience=2.0,
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            remarks="Experience: 2-5 years.\nCTC: 400000-700000."
+        )
+        payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+        skill_names = [s["skillName"] for s in payload["skillList"]]
+        self.assertEqual(skill_names, ["AutoCAD"])
+
+    def test_optional_skills_in_description_excluded(self):
+        """Optional/preferred skills in job description remarks are not extracted into skillList."""
+        job = Application.objects.create(
+            candidate_name="",
+            position="Software Engineer",
+            technology="Python",
+            experience=2.0,
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            remarks="Experience: 2-5 years.\nCTC: 500000-800000.\n[Skills & Assignment]\nDescription: Core development in Python. Docker is optional. Kubernetes is an advantage."
+        )
+        payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+        skill_names = [s["skillName"] for s in payload["skillList"]]
+        self.assertIn("Python", skill_names)
+        self.assertNotIn("Docker", skill_names)
+        self.assertNotIn("Kubernetes", skill_names)
+
+    # --- Experience Validation Tests ---
+
+    def _test_experience_pair(self, min_e, max_e, should_pass, expected_err_keyword=None):
+        job = Application.objects.create(
+            candidate_name="",
+            position="Software Engineer",
+            technology="Python",
+            experience=float(min_e) if min_e is not None else None,
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            remarks=f"Experience: {min_e}-{max_e} years.\nCTC: 500000-800000." if min_e is not None and max_e is not None else "No remarks.\nCTC: 500000-800000."
+        )
+        if should_pass:
+            payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+            self.assertEqual(payload["minExperience"], int(min_e))
+            self.assertEqual(payload["maxExperience"], int(max_e))
+        else:
+            with self.assertRaises(FounditValidationError) as ctx:
+                FounditJobMapper.map_ats_job_to_foundit_payload(job)
+            if expected_err_keyword:
+                self.assertIn(expected_err_keyword.lower(), str(ctx.exception).lower())
+
+    def test_experience_0_0_valid(self):
+        """0-0 is valid (fresher)."""
+        self._test_experience_pair(0, 0, should_pass=True)
+
+    def test_experience_0_3_valid(self):
+        """0-3 is valid."""
+        self._test_experience_pair(0, 3, should_pass=True)
+
+    def test_experience_0_5_valid(self):
+        """0-5 is valid."""
+        self._test_experience_pair(0, 5, should_pass=True)
+
+    def test_experience_2_5_valid(self):
+        """2-5 is valid."""
+        self._test_experience_pair(2, 5, should_pass=True)
+
+    def test_experience_2_12_valid(self):
+        """2-12 is valid (difference is exactly 10)."""
+        self._test_experience_pair(2, 12, should_pass=True)
+
+    def test_experience_0_6_invalid_for_fresher(self):
+        """0-6 is invalid (for min 0, max must be <= 5)."""
+        self._test_experience_pair(0, 6, should_pass=False, expected_err_keyword="less than or equal to 5")
+
+    def test_experience_2_2_invalid_equal_non_zero(self):
+        """2-2 is invalid (equal only allowed for 0)."""
+        self._test_experience_pair(2, 2, should_pass=False, expected_err_keyword="only for 0 value")
+
+    def test_experience_2_13_invalid_difference_exceeds_10(self):
+        """2-13 is invalid (difference 11 exceeds 10)."""
+        self._test_experience_pair(2, 13, should_pass=False, expected_err_keyword="up to 10 years")
+
+    def test_experience_5_3_invalid_max_less_than_min(self):
+        """5-3 is invalid (max < min)."""
+        self._test_experience_pair(5, 3, should_pass=False, expected_err_keyword="less than minimum experience")
+
+    def test_experience_negative_invalid(self):
+        """Negative experience is invalid."""
+        self._test_experience_pair(-1, 5, should_pass=False, expected_err_keyword="cannot be negative")
+
+    def test_experience_serializer_enforces_foundit_rules(self):
+        """ApplicationSerializer enforces the exact same Foundit rules when publish_to_foundit is True across all 9 scenarios."""
+        from applications.serializers import ApplicationSerializer
+
+        base_data = {
+            "client_name": "Test Client",
+            "position": "Software Engineer",
+            "technology": "Python",
+            "city": "Hyderabad",
+            "state": "Telangana",
+            "country": "India",
+            "publish_to_foundit": True,
+            "publish_to_career_page": True
+        }
+
+        # 1. 0-0 valid (fresher)
+        s_0_0 = ApplicationSerializer(data={**base_data, "experience": 0.0, "max_experience": "0"})
+        self.assertTrue(s_0_0.is_valid(), s_0_0.errors)
+
+        # 2. 0-5 valid (fresher upper bound)
+        s_0_5 = ApplicationSerializer(data={**base_data, "experience": 0.0, "max_experience": "5"})
+        self.assertTrue(s_0_5.is_valid(), s_0_5.errors)
+
+        # 3. 0-6 invalid (for min 0, max must be <= 5)
+        s_0_6 = ApplicationSerializer(data={**base_data, "experience": 0.0, "max_experience": "6"})
+        self.assertFalse(s_0_6.is_valid())
+        self.assertIn("max_experience", s_0_6.errors)
+
+        # 4. 2-2 invalid (equal non-zero)
+        s_2_2 = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "2"})
+        self.assertFalse(s_2_2.is_valid())
+        self.assertIn("max_experience", s_2_2.errors)
+
+        # 5. 2-5 valid
+        s_2_5 = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "5"})
+        self.assertTrue(s_2_5.is_valid(), s_2_5.errors)
+
+        # 6. 2-12 valid (diff is exactly 10)
+        s_2_12 = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "12"})
+        self.assertTrue(s_2_12.is_valid(), s_2_12.errors)
+
+        # 7. 2-13 invalid (diff 11 > 10)
+        s_2_13 = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "13"})
+        self.assertFalse(s_2_13.is_valid())
+        self.assertIn("max_experience", s_2_13.errors)
+
+        # 8. 5-3 invalid (max < min)
+        s_5_3 = ApplicationSerializer(data={**base_data, "experience": 5.0, "max_experience": "3"})
+        self.assertFalse(s_5_3.is_valid())
+        self.assertIn("max_experience", s_5_3.errors)
+
+        # 9. -1-5 invalid (negative min)
+        s_neg_min = ApplicationSerializer(data={**base_data, "experience": -1.0, "max_experience": "5"})
+        self.assertFalse(s_neg_min.is_valid())
+
+    def test_serializer_negative_max_experience_invalid(self):
+        """Negative maximum experience (e.g. 2 to -1) is rejected by serializer."""
+        from applications.serializers import ApplicationSerializer
+
+        base_data = {
+            "client_name": "Test Client",
+            "position": "Software Engineer",
+            "technology": "Python",
+            "city": "Hyderabad",
+            "state": "Telangana",
+            "country": "India",
+            "publish_to_foundit": True,
+            "publish_to_career_page": True
+        }
+
+        s_neg_max = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "-1"})
+        self.assertFalse(s_neg_max.is_valid())
+        self.assertIn("max_experience", s_neg_max.errors)
+
+    def test_serializer_experience_conversion_failure_does_not_raise_unbound_local(self):
+        """Conversion failure before validator call safely raises validation error without UnboundLocalError."""
+        from applications.serializers import ApplicationSerializer
+
+        base_data = {
+            "client_name": "Test Client",
+            "position": "Software Engineer",
+            "technology": "Python",
+            "city": "Hyderabad",
+            "state": "Telangana",
+            "country": "India",
+            "publish_to_foundit": True,
+            "publish_to_career_page": True
+        }
+
+        # Passing an unparseable string for min experience causes int(float(...)) to raise ValueError
+        # Serializer should reject invalid experience cleanly without UnboundLocalError
+        serializer = ApplicationSerializer(data={**base_data, "experience": "invalid_num", "max_experience": "5"})
+        is_valid = serializer.is_valid()
+        self.assertFalse(is_valid)
+        self.assertIn("experience", serializer.errors)
+
+    def test_serializer_rejects_malformed_max_experience_for_foundit(self):
+        """Foundit publication explicitly rejects malformed max_experience."""
+        from applications.serializers import ApplicationSerializer
+
+        base_data = {
+            "client_name": "Test Client",
+            "position": "Software Engineer",
+            "technology": "Python",
+            "city": "Hyderabad",
+            "state": "Telangana",
+            "country": "India",
+            "publish_to_foundit": True,
+            "publish_to_career_page": True
+        }
+
+        # String with non-numeric content in max_experience
+        s_malformed = ApplicationSerializer(data={**base_data, "experience": 3.0, "max_experience": "abc"})
+        self.assertFalse(s_malformed.is_valid())
+        self.assertIn("max_experience", s_malformed.errors)
+
+    def test_serializer_and_mapper_experience_range_separators(self):
+        """Preserve support for experience ranges in remarks using hyphen, en dash, em dash, or 'to'."""
+        separators = [
+            ("-", "hyphen"),
+            ("\u2013", "en-dash"),
+            ("\u2014", "em-dash"),
+            ("to", "word 'to'")
+        ]
+
+        for sep, name in separators:
+            remarks_text = f"About the role:\nExperience: 3 {sep} 7 years\nCTC: 500000-800000"
+            job = Application.objects.create(
+                candidate_name="",
+                position="Backend Engineer",
+                technology="Python, Django",
+                experience=3.0,
+                city="Hyderabad",
+                state="Telangana",
+                country="India",
+                remarks=remarks_text
+            )
+            payload = FounditJobMapper.map_ats_job_to_foundit_payload(job)
+            self.assertEqual(payload["minExperience"], 3, f"Failed minExperience for separator {name}")
+            self.assertEqual(payload["maxExperience"], 7, f"Failed maxExperience for separator {name}")
+
+            # Also verify ApplicationSerializer parses it from remarks
+            from applications.serializers import ApplicationSerializer
+            serializer = ApplicationSerializer(data={
+                "client_name": "Test Client",
+                "position": "Backend Engineer",
+                "technology": "Python, Django",
+                "city": "Hyderabad",
+                "state": "Telangana",
+                "country": "India",
+                "publish_to_foundit": True,
+                "publish_to_career_page": True,
+                "experience": 3.0,
+                "remarks": remarks_text
+            })
+            self.assertTrue(serializer.is_valid(), f"Serializer failed for separator {name}: {serializer.errors}")
+
+    def test_non_foundit_jobs_ignore_foundit_experience_restrictions(self):
+        """When publish_to_foundit is False, internal and Career Portal jobs ignore Foundit-specific restrictions."""
+        from applications.serializers import ApplicationSerializer
+
+        base_data = {
+            "client_name": "Test Client",
+            "position": "Software Engineer",
+            "technology": "Python",
+            "city": "Hyderabad",
+            "state": "Telangana",
+            "country": "India",
+            "publish_to_foundit": False,
+            "publish_to_career_page": True
+        }
+
+        # 2-2 allowed for internal jobs
+        s_equal = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "2"})
+        self.assertTrue(s_equal.is_valid(), s_equal.errors)
+
+        # 2-13 (11-year diff) allowed for internal jobs
+        s_span = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "13"})
+        self.assertTrue(s_span.is_valid(), s_span.errors)
 

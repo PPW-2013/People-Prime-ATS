@@ -101,28 +101,47 @@ export const CreateRequirement: React.FC = () => {
   const [payRateError, setPayRateError] = useState('');
   const [maxExperienceError, setMaxExperienceError] = useState('');
 
-  const handleExperienceChange = (val: string) => {
-    setFormData(prev => ({ ...prev, experience: val }));
-    if (formData.maxExperience && val && /^\d+$/.test(formData.maxExperience)) {
-      if (parseFloat(formData.maxExperience) < parseFloat(val)) {
-        setMaxExperienceError('Maximum Experience must be greater than or equal to Minimum Experience.');
-      } else {
-        setMaxExperienceError('');
+  const validateExperienceRules = (minStr: string, maxStr: string, isFoundit: boolean = formData.publishToFoundit): string => {
+    if (!maxStr || !maxStr.trim()) return '';
+    if (!/^\d+$/.test(maxStr)) {
+      return 'Accept non-negative whole numbers only (e.g. 8).';
+    }
+    const maxVal = parseFloat(maxStr);
+    const minVal = minStr && !isNaN(parseFloat(minStr)) ? parseFloat(minStr) : 0;
+
+    if (minVal < 0 || maxVal < 0) {
+      return 'Experience values cannot be negative.';
+    }
+    if (maxVal < minVal) {
+      return 'Maximum Experience must be greater than or equal to Minimum Experience.';
+    }
+
+    // Foundit-specific validation rules
+    if (isFoundit) {
+      if (minVal === maxVal && minVal !== 0) {
+        return 'Minimum and Maximum Experience can be equal ONLY for 0 value (fresher roles).';
+      }
+      if (minVal === 0 && maxVal > 5) {
+        return 'For minimum experience 0 (fresher), maximum experience cannot exceed 5 years.';
+      }
+      if (maxVal - minVal > 10) {
+        return 'Maximum experience range cannot exceed 10 years.';
       }
     }
+
+    return '';
+  };
+
+  const handleExperienceChange = (val: string) => {
+    setFormData(prev => ({ ...prev, experience: val }));
+    const err = validateExperienceRules(val, formData.maxExperience, formData.publishToFoundit);
+    setMaxExperienceError(err);
   };
 
   const handleMaxExperienceChange = (val: string) => {
     setFormData(prev => ({ ...prev, maxExperience: val }));
-    if (!val || !val.trim()) {
-      setMaxExperienceError('');
-    } else if (!/^\d+$/.test(val)) {
-      setMaxExperienceError('Accept non-negative whole numbers only (e.g. 8).');
-    } else if (formData.experience && parseFloat(val) < parseFloat(formData.experience)) {
-      setMaxExperienceError('Maximum Experience must be greater than or equal to Minimum Experience.');
-    } else {
-      setMaxExperienceError('');
-    }
+    const err = validateExperienceRules(formData.experience, val, formData.publishToFoundit);
+    setMaxExperienceError(err);
   };
 
   const handleClientBillRateChange = (val: string) => {
@@ -439,14 +458,10 @@ export const CreateRequirement: React.FC = () => {
     }
 
     if (formData.maxExperience && formData.maxExperience.trim()) {
-      if (!/^\d+$/.test(formData.maxExperience)) {
-        setMaxExperienceError('Accept non-negative whole numbers only (e.g. 8).');
-        setError('Maximum Experience: Accept non-negative whole numbers only.');
-        return;
-      }
-      if (formData.experience && parseFloat(formData.maxExperience) < parseFloat(formData.experience)) {
-        setMaxExperienceError('Maximum Experience must be greater than or equal to Minimum Experience.');
-        setError('Maximum Experience must be greater than or equal to Minimum Experience.');
+      const expErr = validateExperienceRules(formData.experience, formData.maxExperience, formData.publishToFoundit);
+      if (expErr) {
+        setMaxExperienceError(expErr);
+        setError(`Experience Validation: ${expErr}`);
         return;
       }
     }
@@ -1316,7 +1331,14 @@ FileName: ${formData.fileName || 'No document uploaded'}`;
                       control={
                         <Checkbox
                           checked={formData.publishToFoundit}
-                          onChange={(e) => setFormData(prev => ({ ...prev, publishToFoundit: e.target.checked }))}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setFormData(prev => ({ ...prev, publishToFoundit: checked }));
+                            if (formData.maxExperience) {
+                              const err = validateExperienceRules(formData.experience, formData.maxExperience, checked);
+                              setMaxExperienceError(err);
+                            }
+                          }}
                           color={!formData.publishToFoundit && !applicationId ? "error" : "primary"}
                           sx={!formData.publishToFoundit && !applicationId ? { color: 'error.main' } : {}}
                         />

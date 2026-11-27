@@ -205,8 +205,45 @@ CANONICAL_SKILL_NAMES = {
     "celery": "Celery",
 }
 
+def validate_foundit_experience_rules(min_exp, max_exp, context_desc="job"):
+    """
+    Validates minimum and maximum experience according to Foundit's official rules:
+    1. Min experience should be less than Max experience.
+    2. Both can be equal ONLY for 0 value (fresher roles).
+    3. Max difference between them should be up to 10 years.
+    4. For min exp 0, max exp should be less than and equal to 5.
+    5. Negative experience values are invalid.
+    """
+    if min_exp < 0 or max_exp < 0:
+        raise FounditValidationError(
+            f"Validation Error: Invalid experience range for {context_desc} "
+            f"(experience values cannot be negative: min={min_exp}, max={max_exp})."
+        )
+    if max_exp < min_exp:
+        raise FounditValidationError(
+            f"Validation Error: Invalid experience range for {context_desc} "
+            f"(maximum experience {max_exp} is less than minimum experience {min_exp})."
+        )
+    if min_exp == max_exp and min_exp != 0:
+        raise FounditValidationError(
+            f"Validation Error: Invalid experience range for {context_desc} "
+            f"(minimum and maximum experience cannot be equal to {min_exp}; "
+            "Foundit allows equal experience values ONLY for 0 value)."
+        )
+    if min_exp == 0 and max_exp > 5:
+        raise FounditValidationError(
+            f"Validation Error: Invalid experience range for {context_desc} "
+            f"(for minimum experience 0, maximum experience should be less than or equal to 5, got {max_exp})."
+        )
+    if (max_exp - min_exp) > 10:
+        raise FounditValidationError(
+            f"Validation Error: Invalid experience range for {context_desc} "
+            f"(maximum difference between minimum and maximum experience should be up to 10 years, got {max_exp - min_exp})."
+        )
+
+
 def extract_job_skills(job_application):
-    """Extract deduplicated technical skills, excluding clearly optional terms."""
+    """Extract deduplicated technical skills, preserving recruiter-entered free-text skills while normalizing known taxonomy skills."""
     remarks = job_application.remarks or ""
     position = (job_application.position or "").strip()
     technology = (job_application.technology or "").strip()
@@ -298,26 +335,36 @@ def extract_job_skills(job_application):
     skills = []
     seen = set()
 
-    def add_skill(value):
+    def add_skill(value, is_structured=False):
+        if not value:
+            return
         cleaned = value.strip().strip("-*•●\t :")
-        canonical = taxonomy.get(cleaned.lower())
-        if not canonical:
+        if not cleaned:
             return
 
-        key = canonical.lower()
+        # Check if skill matches taxonomy (canonical display name)
+        canonical = taxonomy.get(cleaned.lower())
+        final_skill = canonical if canonical else cleaned
+
+        key = final_skill.lower()
         if key == position.lower() or key in optional_skills:
             return
         if key == "sql" and re.search(r"\bPL/SQL\b", remarks, re.IGNORECASE):
             return
+
+        # For taxonomy matching, canonical is checked; for structured/free-text, only add if valid non-empty
+        if not canonical and not is_structured:
+            return
+
         if key not in seen:
             seen.add(key)
-            skills.append(canonical)
+            skills.append(final_skill)
 
-    # Preserve explicitly structured technology values.
+    # 1. Preserve explicitly structured technology values (including free-text non-taxonomy skills).
     for item in re.split(r"[,;|\n]+", technology):
-        add_skill(item)
+        add_skill(item, is_structured=True)
 
-    # Scan known skills in the job-description section only.
+    # 2. Scan known skills in the job-description section only.
     for key, canonical in sorted(
         taxonomy.items(), key=lambda item: len(item[0]), reverse=True
     ):
@@ -331,7 +378,7 @@ def extract_job_skills(job_application):
             )
 
         if re.search(pattern, skill_source, re.IGNORECASE):
-            add_skill(canonical)
+            add_skill(canonical, is_structured=False)
 
     if not skills:
         raise FounditValidationError(
@@ -410,8 +457,8 @@ def extract_job_experience(job_application):
 
     # 2. Look for explicit range in remarks/description
     range_patterns = [
-        r'(?:Total\s+)?Experience\s*(?:Required)?\s*:\s*(-?\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(-?\d+(?:\.\d+)?)',
-        r'\b(-?\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(-?\d+(?:\.\d+)?)\s*(?:years?|yrs?)\b(?:\s*(?:of\s*)?experience)?',
+        r'(?:Total\s+)?Experience\s*(?:Required)?\s*:\s*(-?\d+(?:\.\d+)?)\s*(?:-|\u2013|\u2014|to)\s*(-?\d+(?:\.\d+)?)',
+        r'\b(-?\d+(?:\.\d+)?)\s*(?:-|\u2013|\u2014|to)\s*(-?\d+(?:\.\d+)?)\s*(?:years?|yrs?)\b(?:\s*(?:of\s*)?experience)?',
     ]
     parsed_min = None
     parsed_max = None
@@ -429,16 +476,7 @@ def extract_job_experience(job_application):
     max_exp = parsed_max if parsed_max is not None else parsed_max_field
 
     if min_exp is not None and max_exp is not None:
-        if min_exp < 0 or max_exp < 0:
-            raise FounditValidationError(
-                f"Validation Error: Invalid experience range for job {job_application.id} "
-                f"(experience values cannot be negative: min={min_exp}, max={max_exp})."
-            )
-        if max_exp < min_exp:
-            raise FounditValidationError(
-                f"Validation Error: Invalid experience range for job {job_application.id} "
-                f"(maximum experience {max_exp} is less than minimum experience {min_exp})."
-            )
+        validate_foundit_experience_rules(min_exp, max_exp, context_desc=f"job {job_application.id}")
         return min_exp, max_exp
 
     # Single minimum without established upper bound
@@ -1064,17 +1102,17 @@ def resolve_job_role_and_industry(job_application, creds):
         ind_name = creds.get("industry_name") or creds.get("default_industry_name")
 
         # Industry mapping: preserve verified standard industry mapping for software/IT roles
-        industry_list = []
-        if ind_id_raw and ind_name and str(ind_id_raw).strip():
-            try:
-                ind_id = int(str(ind_id_raw).strip())
-                industry_list = [{"industryId": ind_id, "industryName": str(ind_name).strip()}]
-            except (ValueError, TypeError):
-                ind_id, ind_name_std = get_standard_industry()
-                industry_list = [{"industryId": ind_id, "industryName": ind_name_std}]
-        else:
-            ind_id, ind_name_std = get_standard_industry()
-            industry_list = [{"industryId": ind_id, "industryName": ind_name_std}]
+        if not ind_id_raw or not ind_name or not str(ind_id_raw).strip():
+            raise FounditValidationError(
+                "Validation Error: Missing Foundit industryId / industryName configuration. "
+                "Foundit master data industry values must be confirmed and configured."
+            )
+
+        try:
+            ind_id = int(str(ind_id_raw).strip())
+            industry_list = [{"industryId": ind_id, "industryName": str(ind_name).strip()}]
+        except (ValueError, TypeError):
+            raise FounditValidationError("Validation Error: Invalid Foundit industryId. Must be an integer.")
 
         # If a valid, explicitly configured software role mapping exists, preserve it
         if role_id_raw and role_name and str(role_id_raw).strip():
@@ -1310,10 +1348,14 @@ class FounditJobMapper:
 
         sub_channel_id = str(creds.get("sub_channel_id") or "1").strip()
 
-        # 2. Company & Owner Details
+        # 2. Company & Mandatory Job Details
         company_name = (creds.get("company_name") or "").strip()
         if not company_name:
             raise FounditValidationError("Validation Error: Missing required Foundit company_name configuration.")
+
+        job_title = (job_application.position or "").strip()
+        if not job_title:
+            raise FounditValidationError("Validation Error: Missing required job title / position.")
 
         owner_name = (creds.get("owner_name") or "").strip()
         owner_email = (creds.get("owner_email") or "").strip()
