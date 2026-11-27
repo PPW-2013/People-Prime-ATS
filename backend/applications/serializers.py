@@ -621,6 +621,7 @@ class PublicJobApplySerializer(serializers.Serializer):
 class CareerPortalApplicantSerializer(serializers.ModelSerializer):
     job_code = serializers.SerializerMethodField()
     referral_source = serializers.SerializerMethodField()
+    canonical_source = serializers.SerializerMethodField()
 
     class Meta:
         model = CareerPortalApplicant
@@ -628,12 +629,30 @@ class CareerPortalApplicantSerializer(serializers.ModelSerializer):
             'id', 'job', 'job_code', 'first_name', 'last_name', 'mobile_number',
             'alternate_mobile_number', 'email', 'qualification', 'years_of_experience',
             'expected_pay', 'primary_skills', 'current_ctc', 'current_company',
-            'state', 'city', 'resume', 'accepted_terms', 'source', 'referral_source', 'status', 'modified_by',
+            'state', 'city', 'resume', 'accepted_terms', 'source', 'referral_source', 'canonical_source',
+            'status', 'modified_by',
+            'external_application_id',
             'is_imported', 'imported_at', 'imported_by', 'imported_application',
             'ai_match_score', 'ai_scored_at',
             'foundit_application_id', 'foundit_candidate_id',
             'created_at', 'updated_at'
         ]
+
+    def get_canonical_source(self, obj):
+        src = (obj.source or '').strip()
+        ref = ''
+        if obj.raw_profile_data and isinstance(obj.raw_profile_data, dict):
+            ref = str(obj.raw_profile_data.get('referral_source') or '').strip()
+
+        if src.lower() == 'foundit' or bool(obj.foundit_application_id):
+            return 'Foundit'
+        if src.lower() == 'linkedin' or ref.lower() == 'linkedin':
+            return 'LinkedIn'
+        if src.lower() in ('company career portal', 'career portal', 'portal'):
+            return 'Company Career Portal'
+        if src:
+            return src
+        return 'Unknown'
 
     def get_job_code(self, obj):
         if obj.job:

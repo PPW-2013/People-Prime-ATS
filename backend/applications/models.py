@@ -152,6 +152,14 @@ class Note(models.Model):
         return f"Note by {self.author.full_name} on {self.application.position}"
 
 
+class ApplicantSource(models.TextChoices):
+    CAREER_PORTAL = 'Company Career Portal', 'Company Career Portal'
+    LINKEDIN = 'LinkedIn', 'LinkedIn'
+    FOUNDIT = 'Foundit', 'Foundit'
+    OTHER = 'Other', 'Other'
+    UNKNOWN = 'Unknown', 'Unknown'
+
+
 class CareerPortalApplicant(models.Model):
     job = models.ForeignKey(
         Application,
@@ -173,9 +181,17 @@ class CareerPortalApplicant(models.Model):
     city = models.CharField(max_length=100)
     resume = models.TextField(blank=True, default='')
     accepted_terms = models.BooleanField(default=True)
-    source = models.CharField(max_length=100, default='Company Career Portal')
+    source = models.CharField(
+        max_length=100,
+        choices=ApplicantSource.choices,
+        default=ApplicantSource.CAREER_PORTAL,
+        db_index=True
+    )
     status = models.CharField(max_length=50, default='New')
     modified_by = models.CharField(max_length=255, blank=True, default='')
+
+    # External tracking fields
+    external_application_id = models.CharField(max_length=150, blank=True, default='', db_index=True)
 
     # Import tracking fields
     is_imported = models.BooleanField(default=False, db_index=True)

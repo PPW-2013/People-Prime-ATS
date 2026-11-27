@@ -141,6 +141,10 @@ export interface CareerPortalApplicant {
   accepted_terms: boolean;
   source: string;
   referral_source?: string | null;
+  canonical_source?: string | null;
+  external_application_id?: string | null;
+  foundit_application_id?: string | null;
+  foundit_candidate_id?: string | null;
   status: string;
   modified_by?: string;
   is_imported: boolean;

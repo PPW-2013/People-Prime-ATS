@@ -65,6 +65,11 @@ export const CareerPortalCandidateDetails: React.FC = () => {
   }
 
   const fullName = `${applicant.first_name} ${applicant.last_name}`.trim();
+  const displaySource = applicant.canonical_source || (
+    (applicant.source || '').toLowerCase() === 'foundit' || applicant.foundit_application_id ? 'Foundit' :
+    (applicant.source || '').toLowerCase() === 'linkedin' || (applicant.referral_source || '').toLowerCase() === 'linkedin' ? 'LinkedIn' :
+    applicant.source || 'Company Career Portal'
+  );
 
   return (
     <Box sx={{ pb: 6, px: { xs: 2, md: 4 }, pt: 2 }}>
@@ -79,7 +84,7 @@ export const CareerPortalCandidateDetails: React.FC = () => {
           Back to Job Postings
         </Button>
         <Typography variant="h5" sx={{ fontWeight: 800 }}>
-          Career Portal Candidate Details
+          {displaySource} Candidate Details
         </Typography>
       </Box>
 

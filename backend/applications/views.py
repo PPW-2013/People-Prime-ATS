@@ -2302,6 +2302,12 @@ class CareerPortalApplicantViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(job_id__in=clean_ids)
 
         source_param = self.request.query_params.get('source', '').strip().lower()
+        q_career_portal = (
+            Q(source__iexact='Company Career Portal') |
+            Q(source__iexact='Career Portal') |
+            Q(source__iexact='Portal')
+        )
+
         if source_param == 'linkedin':
             qs = qs.filter(
                 Q(source__iexact='LinkedIn') |
@@ -2309,11 +2315,38 @@ class CareerPortalApplicantViewSet(viewsets.ModelViewSet):
             )
         elif source_param in ('portal', 'career_portal', 'company career portal'):
             qs = qs.filter(
-                Q(source__iexact='Company Career Portal') &
-                (Q(raw_profile_data__isnull=True) | ~Q(raw_profile_data__referral_source__iexact='LinkedIn'))
+                q_career_portal &
+                ~Q(source='') &
+                Q(source__isnull=False) &
+                (Q(raw_profile_data__isnull=True) | ~Q(raw_profile_data__referral_source__iexact='LinkedIn')) &
+                ~Q(source__iexact='LinkedIn') &
+                ~Q(source__iexact='Foundit') &
+                Q(foundit_application_id='')
             )
         elif source_param == 'foundit':
-            qs = qs.filter(source__iexact='Foundit')
+            qs = qs.filter(
+                Q(source__iexact='Foundit') |
+                ~Q(foundit_application_id='')
+            )
+        elif source_param == 'other':
+            qs = qs.filter(
+                ~q_career_portal &
+                ~Q(source__iexact='LinkedIn') &
+                ~Q(source__iexact='Foundit') &
+                ~Q(source__iexact='Unknown') &
+                ~Q(source='') &
+                Q(source__isnull=False) &
+                Q(foundit_application_id='') &
+                (Q(raw_profile_data__isnull=True) | ~Q(raw_profile_data__referral_source__iexact='LinkedIn'))
+            )
+        elif source_param == 'unknown':
+            qs = qs.filter(
+                (Q(source='') | Q(source__isnull=True) | Q(source__iexact='Unknown')) &
+                ~Q(source__iexact='LinkedIn') &
+                ~Q(source__iexact='Foundit') &
+                Q(foundit_application_id='') &
+                (Q(raw_profile_data__isnull=True) | ~Q(raw_profile_data__referral_source__iexact='LinkedIn'))
+            )
         elif source_param:
             qs = qs.filter(source__iexact=self.request.query_params.get('source').strip())
 
@@ -2425,6 +2458,13 @@ Resume Link: {resume_url}"""
 
         recruiter_name = job.recruiter or (job.assigned_employee.full_name if job.assigned_employee else '')
 
+        # Preserve original source on imported ATS application
+        ats_source = applicant.source or 'Company Career Portal'
+        if applicant.raw_profile_data and isinstance(applicant.raw_profile_data, dict):
+            ref = str(applicant.raw_profile_data.get('referral_source') or '').strip()
+            if ref.lower() == 'linkedin':
+                ats_source = 'LinkedIn'
+
         # Reuse existing ATS Application creation logic
         ats_app = Application.objects.create(
             candidate_name=full_name,
@@ -2440,7 +2480,7 @@ Resume Link: {resume_url}"""
             assigned_employee=job.assigned_employee,
             recruiter=recruiter_name,
             status='New',
-            source='Company Career Portal',
+            source=ats_source,
             remarks=formatted_remarks
         )
 
@@ -2456,6 +2496,59 @@ Resume Link: {resume_url}"""
             "message": "Candidate imported into ATS successfully.",
             "application_id": ats_app.id
         }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='counts')
+    def applicant_counts(self, request):
+        """
+        Return aggregated candidate counts across all sources for given job_ids.
+        Used by JobPostings row badges to show accurate source and total counts.
+        """
+        from django.db.models import Count, Q
+        job_ids_param = request.query_params.get('job_ids') or request.query_params.get('job_id')
+        if not job_ids_param:
+            return Response({'error': 'job_ids or job_id query parameter is required'}, status=status.HTTP_400_BAD_REQUEST)
+
+        clean_ids = [int(x.strip()) for x in job_ids_param.split(',') if x.strip().isdigit()]
+        if not clean_ids:
+            return Response({'error': 'Invalid job IDs'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # 1. External applicants (CareerPortalApplicant)
+        base_ext = CareerPortalApplicant.objects.filter(job_id__in=clean_ids)
+
+        linkedin_count = base_ext.filter(
+            Q(source__iexact='LinkedIn') |
+            Q(raw_profile_data__referral_source__iexact='LinkedIn')
+        ).count()
+
+        foundit_count = base_ext.filter(
+            Q(source__iexact='Foundit') |
+            ~Q(foundit_application_id='')
+        ).count()
+
+        portal_count = base_ext.filter(
+            (Q(source__iexact='Company Career Portal') | Q(source='')) &
+            (Q(raw_profile_data__isnull=True) | ~Q(raw_profile_data__referral_source__iexact='LinkedIn')) &
+            ~Q(source__iexact='LinkedIn') &
+            ~Q(source__iexact='Foundit') &
+            Q(foundit_application_id='')
+        ).count()
+
+        other_count = base_ext.filter(
+            ~Q(source__iexact='Company Career Portal') &
+            ~Q(source__iexact='LinkedIn') &
+            ~Q(source__iexact='Foundit') &
+            Q(foundit_application_id='') &
+            (Q(raw_profile_data__isnull=True) | ~Q(raw_profile_data__referral_source__iexact='LinkedIn'))
+        ).count()
+
+        return Response({
+            'career_portal_count': portal_count,
+            'linkedin_count': linkedin_count,
+            'foundit_count': foundit_count,
+            'other_count': other_count,
+            'total_external_count': portal_count + linkedin_count + foundit_count + other_count
+        })
+
 
 
 extract_job_code_fast = ApplicationViewSet.extract_job_code_fast

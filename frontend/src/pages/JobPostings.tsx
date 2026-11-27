@@ -62,17 +62,29 @@ const getRemarkField = (remarks: string | undefined | null, fieldName: string): 
 };
 
 export const isLinkedInApplicant = (pa: CareerPortalApplicant): boolean => {
+  const canon = (pa.canonical_source || '').trim().toLowerCase();
+  if (canon === 'linkedin') return true;
   const src = (pa.source || '').trim().toLowerCase();
   const ref = (pa.referral_source || '').trim().toLowerCase();
-  return src.includes('linkedin') || ref.includes('linkedin');
+  return src === 'linkedin' || ref === 'linkedin';
 };
 
 export const isFounditApplicant = (pa: CareerPortalApplicant): boolean => {
-  return (pa.source || '').trim().toLowerCase() === 'foundit';
+  const canon = (pa.canonical_source || '').trim().toLowerCase();
+  if (canon === 'foundit') return true;
+  return (pa.source || '').trim().toLowerCase() === 'foundit' || Boolean(pa.foundit_application_id);
 };
 
 export const isCareerPortalApplicant = (pa: CareerPortalApplicant): boolean => {
-  return !isFounditApplicant(pa) && !isLinkedInApplicant(pa);
+  const canon = (pa.canonical_source || '').trim().toLowerCase();
+  if (canon === 'company career portal') return true;
+  if (isFounditApplicant(pa) || isLinkedInApplicant(pa)) return false;
+  const src = (pa.source || '').trim().toLowerCase();
+  return src === 'company career portal' || src === 'career portal' || src === 'portal' || src === '';
+};
+
+export const isOtherApplicant = (pa: CareerPortalApplicant): boolean => {
+  return !isFounditApplicant(pa) && !isLinkedInApplicant(pa) && !isCareerPortalApplicant(pa);
 };
 
 export const JobPostings: React.FC = () => {
@@ -214,7 +226,7 @@ export const JobPostings: React.FC = () => {
     try {
       const results = await Promise.all(uniqueJobIds.map(async (jobId) => {
         const first = await api.get(
-          `applications/career-portal-applicants/?job_id=${jobId}&page=1&page_size=200`
+          `applications/career-portal-applicants/?job_id=${jobId}&source=foundit&page=1&page_size=200`
         );
         const firstPage = first.data?.results ?? first.data ?? [];
         const applicants: CareerPortalApplicant[] = Array.isArray(firstPage) ? firstPage : [];
@@ -223,13 +235,13 @@ export const JobPostings: React.FC = () => {
 
         for (let page = 2; page <= totalPages; page++) {
           const res = await api.get(
-            `applications/career-portal-applicants/?job_id=${jobId}&page=${page}&page_size=200`
+            `applications/career-portal-applicants/?job_id=${jobId}&source=foundit&page=${page}&page_size=200`
           );
           const pageData = res.data?.results ?? res.data ?? [];
           if (Array.isArray(pageData)) applicants.push(...pageData);
         }
 
-        return [jobId, applicants.filter(pa => (pa.source || '').trim().toLowerCase() === 'foundit')] as const;
+        return [jobId, applicants.filter(isFounditApplicant)] as const;
       }));
 
       setFounditApplicantsByJobId(prev => {
@@ -2277,9 +2289,6 @@ Remarks: ${candidateForm.remarks}`;
                                                             }
                                                             return next;
                                                           });
-                                                          setPortalApplicants(prev => prev.map(item =>
-                                                            item.id === pa.id ? updated : item
-                                                          ));
                                                         } catch (err: any) {
                                                           alert(err?.response?.data?.error || 'Failed to update Foundit applicant status.');
                                                         }
@@ -2319,7 +2328,6 @@ Remarks: ${candidateForm.remarks}`;
                                                             }
                                                             return next;
                                                           });
-                                                          setPortalApplicants(prev => prev.filter(item => item.id !== pa.id));
                                                         } catch (err: any) {
                                                           alert(err?.response?.data?.error || 'Failed to delete Foundit applicant.');
                                                         }

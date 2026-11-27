@@ -175,15 +175,16 @@ class PublicJobApplyAPIView(APIView):
             resume_link = filename
 
         # 4. Save Candidate ONLY in CareerPortalApplicant (DO NOT create ATS Application!)
-        from applications.models import CareerPortalApplicant
+        from applications.models import CareerPortalApplicant, ApplicantSource
 
-        # Public submissions via the career portal must default to 'Company Career Portal'
-        # and cannot impersonate trusted external integrations (Foundit, LinkedIn).
-        # Any incoming referral or campaign label is distinguished as referral metadata in raw_profile_data.
         raw_source = request.data.get('source') or request.query_params.get('source') or request.query_params.get('src')
         referral_label = str(raw_source).strip() if raw_source else ''
+        external_app_id = str(request.data.get('external_application_id') or '').strip()
 
-        resolved_source = 'Company Career Portal'
+        # Public submissions via the career portal web form preserve 'Company Career Portal'
+        # as the underlying storage source (anti-spoofing), while tracking referral metadata (e.g. LinkedIn).
+        # External direct integrations (Foundit API, LinkedIn direct sync) set source directly.
+        resolved_source = ApplicantSource.CAREER_PORTAL
         profile_data = {'referral_source': referral_label} if referral_label and referral_label.lower() != 'company career portal' else None
 
         applicant = CareerPortalApplicant.objects.create(
@@ -204,6 +205,7 @@ class PublicJobApplyAPIView(APIView):
             resume=resume_link,
             accepted_terms=True,
             source=resolved_source,
+            external_application_id=external_app_id,
             raw_profile_data=profile_data,
             status='New'
         )
