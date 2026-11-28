@@ -491,15 +491,18 @@ export const JobPostings: React.FC = () => {
   });
 
   const extractDescription = (remarks: string) => {
-    const match = (remarks || '').match(/Description:\s*(.*)/);
+    const match = (remarks || '').match(/(?:^|\r?\n)Description:[ \t]*([\s\S]*?)(?=(?:\r?\n[ \t]*\[)|$)/);
     return match ? match[1].trim() : '';
   };
 
   const updateRemarksDescription = (oldRemarks: string, newDesc: string) => {
     if (!oldRemarks) return `Description: ${newDesc}`;
-    const regex = /Description:\s*(.*)/;
+    const regex = /(?:^|\r?\n)Description:[ \t]*[\s\S]*?(?=(?:\r?\n[ \t]*\[)|$)/;
     if (regex.test(oldRemarks)) {
-      return oldRemarks.replace(regex, `Description: ${newDesc}`);
+      return oldRemarks.replace(regex, (match) => {
+        const prefix = match.startsWith('\r\n') ? '\r\n' : (match.startsWith('\n') ? '\n' : '');
+        return `${prefix}Description: ${newDesc}`;
+      });
     } else {
       return oldRemarks + `\nDescription: ${newDesc}`;
     }

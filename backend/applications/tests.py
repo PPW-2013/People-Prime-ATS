@@ -13343,17 +13343,25 @@ class FounditTechnicalSkillsAndExperienceTests(TestCase):
         """2-12 is valid (difference is exactly 10)."""
         self._test_experience_pair(2, 12, should_pass=True)
 
-    def test_experience_0_6_invalid_for_fresher(self):
-        """0-6 is invalid (for min 0, max must be <= 5)."""
-        self._test_experience_pair(0, 6, should_pass=False, expected_err_keyword="less than or equal to 5")
+    def test_experience_0_6_valid_under_relaxed_rules(self):
+        """0-6 is valid under relaxed testing rules."""
+        self._test_experience_pair(0, 6, should_pass=True)
 
-    def test_experience_2_2_invalid_equal_non_zero(self):
-        """2-2 is invalid (equal only allowed for 0)."""
-        self._test_experience_pair(2, 2, should_pass=False, expected_err_keyword="only for 0 value")
+    def test_experience_2_2_valid_equal_non_zero_under_relaxed_rules(self):
+        """2-2 is valid under relaxed testing rules."""
+        self._test_experience_pair(2, 2, should_pass=True)
 
-    def test_experience_2_13_invalid_difference_exceeds_10(self):
-        """2-13 is invalid (difference 11 exceeds 10)."""
-        self._test_experience_pair(2, 13, should_pass=False, expected_err_keyword="up to 10 years")
+    def test_experience_2_13_valid_difference_exceeds_10_under_relaxed_rules(self):
+        """2-13 is valid under relaxed testing rules."""
+        self._test_experience_pair(2, 13, should_pass=True)
+
+    def test_experience_3_20_foundit_enabled(self):
+        """Experience 3-20 with Foundit enabled passes under relaxed rules."""
+        self._test_experience_pair(3, 20, should_pass=True)
+
+    def test_experience_0_15_foundit_enabled(self):
+        """Experience 0-15 with Foundit enabled passes under relaxed rules."""
+        self._test_experience_pair(0, 15, should_pass=True)
 
     def test_experience_5_3_invalid_max_less_than_min(self):
         """5-3 is invalid (max < min)."""
@@ -13386,15 +13394,13 @@ class FounditTechnicalSkillsAndExperienceTests(TestCase):
         s_0_5 = ApplicationSerializer(data={**base_data, "experience": 0.0, "max_experience": "5"})
         self.assertTrue(s_0_5.is_valid(), s_0_5.errors)
 
-        # 3. 0-6 invalid (for min 0, max must be <= 5)
+        # 3. 0-6 valid under relaxed testing rules
         s_0_6 = ApplicationSerializer(data={**base_data, "experience": 0.0, "max_experience": "6"})
-        self.assertFalse(s_0_6.is_valid())
-        self.assertIn("max_experience", s_0_6.errors)
+        self.assertTrue(s_0_6.is_valid(), s_0_6.errors)
 
-        # 4. 2-2 invalid (equal non-zero)
+        # 4. 2-2 valid under relaxed testing rules
         s_2_2 = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "2"})
-        self.assertFalse(s_2_2.is_valid())
-        self.assertIn("max_experience", s_2_2.errors)
+        self.assertTrue(s_2_2.is_valid(), s_2_2.errors)
 
         # 5. 2-5 valid
         s_2_5 = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "5"})
@@ -13404,10 +13410,9 @@ class FounditTechnicalSkillsAndExperienceTests(TestCase):
         s_2_12 = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "12"})
         self.assertTrue(s_2_12.is_valid(), s_2_12.errors)
 
-        # 7. 2-13 invalid (diff 11 > 10)
+        # 7. 2-13 valid under relaxed testing rules
         s_2_13 = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "13"})
-        self.assertFalse(s_2_13.is_valid())
-        self.assertIn("max_experience", s_2_13.errors)
+        self.assertTrue(s_2_13.is_valid(), s_2_13.errors)
 
         # 8. 5-3 invalid (max < min)
         s_5_3 = ApplicationSerializer(data={**base_data, "experience": 5.0, "max_experience": "3"})
@@ -13542,4 +13547,227 @@ class FounditTechnicalSkillsAndExperienceTests(TestCase):
         # 2-13 (11-year diff) allowed for internal jobs
         s_span = ApplicationSerializer(data={**base_data, "experience": 2.0, "max_experience": "13"})
         self.assertTrue(s_span.is_valid(), s_span.errors)
+
+    def test_candidate_assignment_with_experience_greater_than_job_max_experience(self):
+        """1. A candidate with 12 years experience can be assigned to a job with min 3 and max 5 years."""
+        from applications.serializers import ApplicationSerializer
+
+        # Candidate details: Vaibhav Aggarwal, 12 years experience
+        # Assigned to Job with min 3.0 and remarks containing 'Max Experience: 5'
+        job_remarks = (
+            "[Job Details]\n"
+            "Job Code: PPW - 12345\n"
+            "Client Bill Rate: 3500000\n"
+            "Pay Rate: 2800000\n"
+            "Max Experience: 5\n"
+            "Location: Noida\n"
+            "Work Mode: Hybrid\n"
+        )
+        candidate_remarks = (
+            "[Candidate Details]\n"
+            "Location: Delhi\n"
+            "Expected Salary: 2500000\n"
+            "Notice Period: Immediate\n"
+            "Resume Link: s3://resumes/vaibhav.pdf\n"
+            "--------------------------\n" + job_remarks
+        )
+        payload = {
+            "candidate_name": "Vaibhav Aggarwal",
+            "candidate_email": "vaibhav.aggarwal@example.com",
+            "candidate_phone": "9876543210",
+            "client_name": "Virtusa",
+            "position": "JAVA, Angular Full Stack Developer",
+            "technology": "Java, Angular, Spring Boot",
+            "experience": 12.0,
+            "remarks": candidate_remarks,
+            "status": "Submitted"
+        }
+        serializer = ApplicationSerializer(data=payload)
+        self.assertTrue(serializer.is_valid(), f"Candidate assignment failed: {serializer.errors}")
+        app = serializer.save()
+        self.assertEqual(app.candidate_name, "Vaibhav Aggarwal")
+        self.assertEqual(app.experience, 12.0)
+
+    def test_candidate_submissions_with_remarks_max_experience_succeed(self):
+        """2 & 3. Candidate submissions do not fail because their remarks contain Max Experience: 5, even when candidate exp > job max."""
+        from applications.serializers import ApplicationSerializer
+
+        payload = {
+            "candidate_name": "Senior Architect",
+            "candidate_email": "architect@example.com",
+            "client_name": "Acme Corp",
+            "position": "Lead Cloud Engineer",
+            "technology": "AWS, Kubernetes",
+            "experience": 15.0,
+            "remarks": "Job Code: PPW-9999\nMax Experience: 5\nCandidate notes.",
+            "status": "Submitted"
+        }
+        serializer = ApplicationSerializer(data=payload)
+        self.assertTrue(serializer.is_valid(), f"Submission failed: {serializer.errors}")
+
+    def test_internal_job_still_rejects_max_experience_lower_than_min_experience(self):
+        """4. Internal job requirements still reject maximum experience lower than minimum experience."""
+        from applications.serializers import ApplicationSerializer
+
+        payload = {
+            "candidate_name": "",  # Job requirement
+            "client_name": "Acme Corp",
+            "position": "Software Engineer",
+            "technology": "Python",
+            "city": "Hyderabad",
+            "state": "Telangana",
+            "country": "India",
+            "experience": 6.0,
+            "max_experience": "3",
+            "publish_to_foundit": False
+        }
+        serializer = ApplicationSerializer(data=payload)
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("max_experience", serializer.errors)
+        self.assertIn("Maximum Experience must be greater than or equal to Minimum Experience.", str(serializer.errors["max_experience"]))
+
+    def test_foundit_job_publishing_experience_validation_rules(self):
+        """5, 6, 7 & 8. Foundit job publishing under relaxed rules allows wider experience ranges while retaining basic sanity."""
+        from applications.serializers import ApplicationSerializer
+
+        base_foundit = {
+            "candidate_name": "",
+            "client_name": "Acme Corp",
+            "position": "Software Engineer",
+            "technology": "Python",
+            "city": "Hyderabad",
+            "state": "Telangana",
+            "country": "India",
+            "publish_to_foundit": True,
+            "publish_to_career_page": True
+        }
+
+        # 5. Equal nonzero min and max (e.g. min 2, max 2) now valid under relaxed testing rules
+        s_equal = ApplicationSerializer(data={**base_foundit, "experience": 2.0, "max_experience": "2"})
+        self.assertTrue(s_equal.is_valid(), s_equal.errors)
+
+        # 6. Min 0 and max > 5 (e.g. min 0, max 6, 0-15) now valid under relaxed testing rules
+        s_fresher = ApplicationSerializer(data={**base_foundit, "experience": 0.0, "max_experience": "6"})
+        self.assertTrue(s_fresher.is_valid(), s_fresher.errors)
+
+        s_fresher_15 = ApplicationSerializer(data={**base_foundit, "experience": 0.0, "max_experience": "15"})
+        self.assertTrue(s_fresher_15.is_valid(), s_fresher_15.errors)
+
+        # 7. Experience difference greater than 10 years (e.g. min 2, max 13, 3-20) now valid under relaxed testing rules
+        s_diff = ApplicationSerializer(data={**base_foundit, "experience": 2.0, "max_experience": "13"})
+        self.assertTrue(s_diff.is_valid(), s_diff.errors)
+
+        s_diff_20 = ApplicationSerializer(data={**base_foundit, "experience": 3.0, "max_experience": "20"})
+        self.assertTrue(s_diff_20.is_valid(), s_diff_20.errors)
+
+        # 8. Valid Foundit ranges continue to pass (e.g. 0-3, 3-7, 0-0)
+        s_valid1 = ApplicationSerializer(data={**base_foundit, "experience": 0.0, "max_experience": "0"})
+        self.assertTrue(s_valid1.is_valid(), s_valid1.errors)
+
+        s_valid2 = ApplicationSerializer(data={**base_foundit, "experience": 3.0, "max_experience": "7"})
+        self.assertTrue(s_valid2.is_valid(), s_valid2.errors)
+
+        s_valid3 = ApplicationSerializer(data={**base_foundit, "experience": 0.0, "max_experience": "4"})
+        self.assertTrue(s_valid3.is_valid(), s_valid3.errors)
+
+        # 9. Experience 3-20 with Foundit disabled also passes
+        base_internal = {**base_foundit, "publish_to_foundit": False}
+        s_internal_20 = ApplicationSerializer(data={**base_internal, "experience": 3.0, "max_experience": "20"})
+        self.assertTrue(s_internal_20.is_valid(), s_internal_20.errors)
+
+        # 10. Negative experience rejected
+        s_neg = ApplicationSerializer(data={**base_foundit, "experience": -2.0, "max_experience": "5"})
+        self.assertFalse(s_neg.is_valid())
+
+        # 11. Max experience less than min experience rejected
+        s_inv = ApplicationSerializer(data={**base_foundit, "experience": 5.0, "max_experience": "3"})
+        self.assertFalse(s_inv.is_valid())
+        self.assertIn("max_experience", s_inv.errors)
+
+    def test_wider_experience_ranges_during_job_editing(self):
+        """Valid wider experience ranges (e.g. 3-20, 0-15) during job editing."""
+        from applications.serializers import ApplicationSerializer
+
+        job = Application.objects.create(
+            candidate_name="",
+            client_name="Acme Corp",
+            position="Software Engineer",
+            technology="Python",
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            experience=3.0,
+            remarks="Experience: 3-5 years."
+        )
+
+        # Edit to 3-20 with Foundit enabled
+        edit_data = {
+            "experience": 3.0,
+            "max_experience": "20",
+            "publish_to_foundit": True
+        }
+        serializer = ApplicationSerializer(instance=job, data=edit_data, partial=True)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        updated_job = serializer.save()
+        self.assertEqual(updated_job.experience, 3.0)
+
+        # Edit to 0-15 with Foundit enabled
+        edit_data_fresher = {
+            "experience": 0.0,
+            "max_experience": "15",
+            "publish_to_foundit": True
+        }
+        serializer2 = ApplicationSerializer(instance=updated_job, data=edit_data_fresher, partial=True)
+        self.assertTrue(serializer2.is_valid(), serializer2.errors)
+        updated_job2 = serializer2.save()
+        self.assertEqual(updated_job2.experience, 0.0)
+
+    def test_foundit_api_success_and_rejection_handling_with_wide_ranges(self):
+        """Foundit API success and external API rejection handling when wide experience ranges are submitted."""
+        from unittest.mock import MagicMock
+        from applications.integrations.foundit.job_posting import FounditJobPostingService
+        from applications.integrations.foundit.client import FounditAPIError
+
+        job = Application.objects.create(
+            candidate_name="",
+            client_name="Acme Corp",
+            position="Principal Architect",
+            technology="Python",
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            experience=3.0,
+            remarks="Experience: 3-20 years.\nCTC: 2000000-4000000."
+        )
+
+        # 1. Success case
+        mock_client_success = MagicMock()
+        mock_client_success.post_job.return_value = {"folderId": "999888", "status": "save"}
+        posting = FounditJobPostingService.publish_job(job, client=mock_client_success)
+        self.assertEqual(posting.status, "PUBLISHED")
+        self.assertEqual(posting.external_job_id, "999888")
+
+        # 2. Rejection case: Foundit external API rejects wide experience range
+        job_rejected = Application.objects.create(
+            candidate_name="",
+            client_name="Acme Corp",
+            position="Lead Architect",
+            technology="Python",
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            experience=0.0,
+            remarks="Experience: 0-15 years.\nCTC: 1000000-2500000."
+        )
+        mock_client_fail = MagicMock()
+        mock_client_fail.post_job.side_effect = FounditAPIError(
+            "Foundit API Bad Request (HTTP 400): Field 'maxExperience': Maximum experience difference exceeds allowed limit.",
+            status_code=400
+        )
+        posting_fail = FounditJobPostingService.publish_job(job_rejected, client=mock_client_fail)
+        self.assertEqual(posting_fail.status, "FAILED")
+        self.assertIn("exceeds allowed limit", posting_fail.error_message)
+        # Verify the ATS job was not lost or deleted
+        self.assertTrue(Application.objects.filter(id=job_rejected.id).exists())
+
 

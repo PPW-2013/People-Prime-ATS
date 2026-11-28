@@ -101,7 +101,7 @@ export const CreateRequirement: React.FC = () => {
   const [payRateError, setPayRateError] = useState('');
   const [maxExperienceError, setMaxExperienceError] = useState('');
 
-  const validateExperienceRules = (minStr: string, maxStr: string, isFoundit: boolean = formData.publishToFoundit): string => {
+  const validateExperienceRules = (minStr: string, maxStr: string, _isFoundit: boolean = formData.publishToFoundit): string => {
     if (!maxStr || !maxStr.trim()) return '';
     if (!/^\d+$/.test(maxStr)) {
       return 'Accept non-negative whole numbers only (e.g. 8).';
@@ -116,18 +116,8 @@ export const CreateRequirement: React.FC = () => {
       return 'Maximum Experience must be greater than or equal to Minimum Experience.';
     }
 
-    // Foundit-specific validation rules
-    if (isFoundit) {
-      if (minVal === maxVal && minVal !== 0) {
-        return 'Minimum and Maximum Experience can be equal ONLY for 0 value (fresher roles).';
-      }
-      if (minVal === 0 && maxVal > 5) {
-        return 'For minimum experience 0 (fresher), maximum experience cannot exceed 5 years.';
-      }
-      if (maxVal - minVal > 10) {
-        return 'Maximum experience range cannot exceed 10 years.';
-      }
-    }
+    // Foundit-specific experience restrictions are not enforced; basic range validation is retained.
+    // 10-year max diff, 0-5 fresher max, and non-zero equal restrictions removed.
 
     return '';
   };
@@ -228,7 +218,11 @@ export const CreateRequirement: React.FC = () => {
 
         const remarks = app.remarks || '';
         const extractField = (fieldName: string): string => {
-          const regex = new RegExp(`${fieldName}:\\s*(.*)`);
+          if (fieldName === 'Description') {
+            const match = remarks.match(/(?:^|\r?\n)Description:[ \t]*([\s\S]*?)(?=(?:\r?\n[ \t]*\[)|$)/);
+            return match ? match[1].trim() : '';
+          }
+          const regex = new RegExp(`^${fieldName}:[ \\t]*(.+)`, 'im');
           const match = remarks.match(regex);
           return match ? match[1].trim() : '';
         };

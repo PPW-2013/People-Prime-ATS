@@ -207,12 +207,12 @@ CANONICAL_SKILL_NAMES = {
 
 def validate_foundit_experience_rules(min_exp, max_exp, context_desc="job"):
     """
-    Validates minimum and maximum experience according to Foundit's official rules:
-    1. Min experience should be less than Max experience.
-    2. Both can be equal ONLY for 0 value (fresher roles).
-    3. Max difference between them should be up to 10 years.
-    4. For min exp 0, max exp should be less than and equal to 5.
-    5. Negative experience values are invalid.
+    Validates minimum and maximum experience for job postings:
+    1. Min experience cannot be negative.
+    2. Max experience cannot be negative.
+    3. Max experience cannot be less than Min experience.
+    (Foundit-specific experience restrictions are not enforced by local ATS validation;
+    the external Foundit API remains responsible for accepting or rejecting its payload).
     """
     if min_exp < 0 or max_exp < 0:
         raise FounditValidationError(
@@ -223,22 +223,6 @@ def validate_foundit_experience_rules(min_exp, max_exp, context_desc="job"):
         raise FounditValidationError(
             f"Validation Error: Invalid experience range for {context_desc} "
             f"(maximum experience {max_exp} is less than minimum experience {min_exp})."
-        )
-    if min_exp == max_exp and min_exp != 0:
-        raise FounditValidationError(
-            f"Validation Error: Invalid experience range for {context_desc} "
-            f"(minimum and maximum experience cannot be equal to {min_exp}; "
-            "Foundit allows equal experience values ONLY for 0 value)."
-        )
-    if min_exp == 0 and max_exp > 5:
-        raise FounditValidationError(
-            f"Validation Error: Invalid experience range for {context_desc} "
-            f"(for minimum experience 0, maximum experience should be less than or equal to 5, got {max_exp})."
-        )
-    if (max_exp - min_exp) > 10:
-        raise FounditValidationError(
-            f"Validation Error: Invalid experience range for {context_desc} "
-            f"(maximum difference between minimum and maximum experience should be up to 10 years, got {max_exp - min_exp})."
         )
 
 

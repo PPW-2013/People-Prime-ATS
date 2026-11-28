@@ -92,89 +92,91 @@ class ApplicationSerializer(serializers.ModelSerializer):
                 if pay_val and not re.fullmatch(r'\d{5,}', pay_val):
                     raise serializers.ValidationError({'pay_rate': 'Enter a numeric amount containing at least 5 digits.'})
 
-        # Validate max_experience against experience (minimum)
-        max_exp_val = attrs.get('max_experience')
-        min_exp_val = attrs.get('experience', getattr(self.instance, 'experience', None))
+        # Job-level maximum/minimum experience validation and Foundit publishing rules apply ONLY to Job Requirements
+        if not candidate_name:
+            # Validate max_experience against experience (minimum)
+            max_exp_val = attrs.get('max_experience')
+            min_exp_val = attrs.get('experience', getattr(self.instance, 'experience', None))
 
-        if remarks and not max_exp_val:
-            max_exp_match = re.search(r'Max(?:imum)?\s*Experience\s*:\s*([^\r\n]*)', remarks, re.IGNORECASE)
-            if max_exp_match:
-                raw_max = max_exp_match.group(1).strip()
-                if raw_max:
-                    if not re.fullmatch(r'\d+', raw_max):
-                        raise serializers.ValidationError({'max_experience': 'Enter a non-negative whole number for Maximum Experience.'})
-                    max_exp_val = raw_max
+            if remarks and not max_exp_val:
+                max_exp_match = re.search(r'Max(?:imum)?\s*Experience\s*:\s*([^\r\n]*)', remarks, re.IGNORECASE)
+                if max_exp_match:
+                    raw_max = max_exp_match.group(1).strip()
+                    if raw_max:
+                        if not re.fullmatch(r'\d+', raw_max):
+                            raise serializers.ValidationError({'max_experience': 'Enter a non-negative whole number for Maximum Experience.'})
+                        max_exp_val = raw_max
 
-        if max_exp_val is not None and str(max_exp_val).strip() != "":
-            val_str = str(max_exp_val).strip()
-            if not re.fullmatch(r'\d+', val_str):
-                raise serializers.ValidationError({'max_experience': 'Enter a non-negative whole number for Maximum Experience.'})
-            if min_exp_val is not None:
-                try:
-                    if int(val_str) < float(min_exp_val):
-                        raise serializers.ValidationError({'max_experience': 'Maximum Experience must be greater than or equal to Minimum Experience.'})
-                except (ValueError, TypeError):
-                    pass
-
-        # If publish_to_foundit is requested, require valid maximum experience
-        publish_foundit = attrs.get('publish_to_foundit', getattr(self.instance, 'publish_to_foundit', False))
-        if publish_foundit:
-            has_max = False
             if max_exp_val is not None and str(max_exp_val).strip() != "":
-                has_max = True
-            elif remarks and (
-                re.search(r'(?:Total\s+)?Experience\s*(?:Required)?\s*:\s*\d+(?:\.\d+)?\s*(?:-|\u2013|\u2014|to)\s*\d+', remarks, re.IGNORECASE) or
-                re.search(r'Max(?:imum)?\s*Experience\s*:\s*\d+', remarks, re.IGNORECASE)
-            ):
-                has_max = True
-
-            if not has_max:
-                raise serializers.ValidationError({'max_experience': 'Maximum Experience is required for Foundit publication.'})
-
-            # Enforce Foundit experience rules if both min and max can be resolved
-            from applications.integrations.foundit.client import FounditValidationError
-            from applications.integrations.foundit.mappers import validate_foundit_experience_rules
-
-            min_e = None
-            if min_exp_val is not None and str(min_exp_val).strip() != "":
-                try:
-                    min_e = int(float(str(min_exp_val).strip()))
-                except (ValueError, TypeError):
-                    raise serializers.ValidationError({'experience': f"Malformed minimum experience '{min_exp_val}' for Foundit publication."})
-
-            max_e = None
-            if max_exp_val is not None and str(max_exp_val).strip() != "":
-                try:
-                    max_e = int(float(str(max_exp_val).strip()))
-                except (ValueError, TypeError):
-                    raise serializers.ValidationError({'max_experience': f"Malformed maximum experience '{max_exp_val}' for Foundit publication."})
-            elif remarks:
-                range_match = re.search(r'(?:Total\s+)?Experience\s*(?:Required)?\s*:\s*(-?\d+(?:\.\d+)?)\s*(?:-|\u2013|\u2014|to)\s*(-?\d+(?:\.\d+)?)', remarks, re.IGNORECASE)
-                if range_match:
+                val_str = str(max_exp_val).strip()
+                if not re.fullmatch(r'\d+', val_str):
+                    raise serializers.ValidationError({'max_experience': 'Enter a non-negative whole number for Maximum Experience.'})
+                if min_exp_val is not None:
                     try:
-                        if min_e is None:
-                            min_e = int(float(range_match.group(1)))
-                        max_e = int(float(range_match.group(2)))
+                        if int(val_str) < float(min_exp_val):
+                            raise serializers.ValidationError({'max_experience': 'Maximum Experience must be greater than or equal to Minimum Experience.'})
                     except (ValueError, TypeError):
-                        raise serializers.ValidationError({'max_experience': "Malformed experience range in remarks for Foundit publication."})
-                else:
-                    max_match = re.search(r'Max(?:imum)?\s*Experience\s*:\s*([^\r\n]+)', remarks, re.IGNORECASE)
-                    if max_match:
-                        raw_max_str = max_match.group(1).strip()
-                        m_num = re.search(r'^\s*(-?\d+(?:\.\d+)?)', raw_max_str)
-                        if m_num:
-                            try:
-                                max_e = int(float(m_num.group(1)))
-                            except (ValueError, TypeError):
-                                raise serializers.ValidationError({'max_experience': f"Malformed maximum experience '{raw_max_str}' in remarks for Foundit publication."})
-                        else:
-                            raise serializers.ValidationError({'max_experience': f"Malformed maximum experience '{raw_max_str}' in remarks for Foundit publication."})
+                        pass
 
-            if min_e is not None and max_e is not None:
-                try:
-                    validate_foundit_experience_rules(min_e, max_e, context_desc="job requirement")
-                except FounditValidationError as fve:
-                    raise serializers.ValidationError({'max_experience': str(fve)})
+            # If publish_to_foundit is requested, require valid maximum experience
+            publish_foundit = attrs.get('publish_to_foundit', getattr(self.instance, 'publish_to_foundit', False))
+            if publish_foundit:
+                has_max = False
+                if max_exp_val is not None and str(max_exp_val).strip() != "":
+                    has_max = True
+                elif remarks and (
+                    re.search(r'(?:Total\s+)?Experience\s*(?:Required)?\s*:\s*\d+(?:\.\d+)?\s*(?:-|\u2013|\u2014|to)\s*\d+', remarks, re.IGNORECASE) or
+                    re.search(r'Max(?:imum)?\s*Experience\s*:\s*\d+', remarks, re.IGNORECASE)
+                ):
+                    has_max = True
+
+                if not has_max:
+                    raise serializers.ValidationError({'max_experience': 'Maximum Experience is required for Foundit publication.'})
+
+                # Enforce Foundit experience rules if both min and max can be resolved
+                from applications.integrations.foundit.client import FounditValidationError
+                from applications.integrations.foundit.mappers import validate_foundit_experience_rules
+
+                min_e = None
+                if min_exp_val is not None and str(min_exp_val).strip() != "":
+                    try:
+                        min_e = int(float(str(min_exp_val).strip()))
+                    except (ValueError, TypeError):
+                        raise serializers.ValidationError({'experience': f"Malformed minimum experience '{min_exp_val}' for Foundit publication."})
+
+                max_e = None
+                if max_exp_val is not None and str(max_exp_val).strip() != "":
+                    try:
+                        max_e = int(float(str(max_exp_val).strip()))
+                    except (ValueError, TypeError):
+                        raise serializers.ValidationError({'max_experience': f"Malformed maximum experience '{max_exp_val}' for Foundit publication."})
+                elif remarks:
+                    range_match = re.search(r'(?:Total\s+)?Experience\s*(?:Required)?\s*:\s*(-?\d+(?:\.\d+)?)\s*(?:-|\u2013|\u2014|to)\s*(-?\d+(?:\.\d+)?)', remarks, re.IGNORECASE)
+                    if range_match:
+                        try:
+                            if min_e is None:
+                                min_e = int(float(range_match.group(1)))
+                            max_e = int(float(range_match.group(2)))
+                        except (ValueError, TypeError):
+                            raise serializers.ValidationError({'max_experience': "Malformed experience range in remarks for Foundit publication."})
+                    else:
+                        max_match = re.search(r'Max(?:imum)?\s*Experience\s*:\s*([^\r\n]+)', remarks, re.IGNORECASE)
+                        if max_match:
+                            raw_max_str = max_match.group(1).strip()
+                            m_num = re.search(r'^\s*(-?\d+(?:\.\d+)?)', raw_max_str)
+                            if m_num:
+                                try:
+                                    max_e = int(float(m_num.group(1)))
+                                except (ValueError, TypeError):
+                                    raise serializers.ValidationError({'max_experience': f"Malformed maximum experience '{raw_max_str}' in remarks for Foundit publication."})
+                            else:
+                                raise serializers.ValidationError({'max_experience': f"Malformed maximum experience '{raw_max_str}' in remarks for Foundit publication."})
+
+                if min_e is not None and max_e is not None:
+                    try:
+                        validate_foundit_experience_rules(min_e, max_e, context_desc="job requirement")
+                    except FounditValidationError as fve:
+                        raise serializers.ValidationError({'max_experience': str(fve)})
 
         return attrs
 
