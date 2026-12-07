@@ -1283,6 +1283,24 @@ class ApplicationViewSet(viewsets.ModelViewSet):
 
             search_start = start
 
+    @staticmethod
+    def _resolve_fallback_parent_job(candidates, cand_created_at):
+        """
+        Resolve a parent job via position/client fallback using only job postings
+        created on or before the candidate application's creation timestamp.
+        Never attaches a candidate record to a job created after the candidate.
+        """
+        if not candidates or cand_created_at is None:
+            return None
+        on_or_before = [
+            c for c in candidates
+            if c[10] is not None and c[10] <= cand_created_at
+        ]
+        if not on_or_before:
+            return None
+        on_or_before.sort(key=lambda x: x[10], reverse=True)
+        return on_or_before[0]
+
     @action(detail=False, methods=['get'], url_path='hierarchy-stats')
     def hierarchy_stats(self, request):
         from collections import defaultdict
@@ -1410,26 +1428,7 @@ class ApplicationViewSet(viewsets.ModelViewSet):
                 parent_job_by_app_id[app_id] = None
                 continue
             candidates = pos_client_map.get(f'{norm_pos}|{norm_client}')
-            if not candidates:
-                parent_job_by_app_id[app_id] = None
-                continue
-            if start_date and end_date:
-                match = None
-                for c in candidates:
-                    d = app_created_dates[c[0]]
-                    if d >= start_date and d <= end_date:
-                        match = c
-                        break
-                if match:
-                    parent_job_by_app_id[app_id] = match
-                    continue
-            sub_date = app_created_dates[app_id]
-            on_or_before = [c for c in candidates if app_created_dates[c[0]] <= sub_date]
-            if on_or_before:
-                on_or_before.sort(key=lambda x: x[10], reverse=True)
-                parent_job_by_app_id[app_id] = on_or_before[0]
-            else:
-                parent_job_by_app_id[app_id] = candidates[0]
+            parent_job_by_app_id[app_id] = self._resolve_fallback_parent_job(candidates, created_at)
 
         def get_trans_info(app_id, app_st, created_at, created_date_str, target_status_lower):
             app_n = notes_map.get(app_id)
@@ -1567,19 +1566,19 @@ class ApplicationViewSet(viewsets.ModelViewSet):
 
         for item in deduplicated_apps:
             aid = item[0]
-            p_job = parent_job_by_app_id[aid] or item
-            p_date = app_created_dates[p_job[0]]
-            if not start_date or not end_date or (p_date >= start_date and p_date <= end_date):
-                code = app_job_codes[p_job[0]]
-                if not code or code == 'N/A':
-                    if not p_job[1]:
-                        code = f'PPW-{str(p_job[0]).zfill(4)}'
-                if code and code != 'N/A':
+            # Jobs Count must be based solely on actual job-posting records (candidate_name == ''),
+            # never synthesized or inflated from historical candidate applications.
+            if item[1]:
+                app_parent_job_code_date[aid] = None
+            else:
+                p_date = app_created_dates[aid]
+                if not start_date or not end_date or (p_date >= start_date and p_date <= end_date):
+                    code = app_job_codes[aid]
+                    if not code or code == 'N/A':
+                        code = f'PPW-{str(aid).zfill(4)}'
                     app_parent_job_code_date[aid] = code.upper().strip()
                 else:
                     app_parent_job_code_date[aid] = None
-            else:
-                app_parent_job_code_date[aid] = None
 
             if item[1]:
                 d_sub, _, _ = get_trans_info(aid, item[8], item[10], app_created_dates[aid], 'submitted')
@@ -1784,19 +1783,7 @@ class ApplicationViewSet(viewsets.ModelViewSet):
             if not norm_pos or not norm_client:
                 return None
             candidates = pos_client_map.get(f'{norm_pos}|{norm_client}')
-            if not candidates:
-                return None
-            if start_date and end_date:
-                for c in candidates:
-                    d = (c[10].strftime('%Y-%m-%d') if c[10] else '')
-                    if d >= start_date and d <= end_date:
-                        return c
-            sub_date = (app_tuple[10].strftime('%Y-%m-%d') if app_tuple[10] else '')
-            on_or_before = [c for c in candidates if (c[10].strftime('%Y-%m-%d') if c[10] else '') <= sub_date]
-            if on_or_before:
-                on_or_before.sort(key=lambda x: x[10], reverse=True)
-                return on_or_before[0]
-            return candidates[0]
+            return self._resolve_fallback_parent_job(candidates, app_tuple[10])
 
         def get_status_transition_info(app_tuple, target_status):
             app_n = notes_map.get(app_tuple[0])
@@ -1838,8 +1825,11 @@ class ApplicationViewSet(viewsets.ModelViewSet):
         if metric_type == 'JOBS':
             date_filtered = []
             for a in user_apps:
-                p = find_parent_job(a) or a
-                d = (p[10].strftime('%Y-%m-%d') if p[10] else '')
+                # Jobs drilldown must match hierarchy_stats Jobs Count by counting
+                # only actual job-posting records (candidate_name == '').
+                if a[1]:
+                    continue
+                d = (a[10].strftime('%Y-%m-%d') if a[10] else '')
                 if not start_date or not end_date or (d >= start_date and d <= end_date):
                     date_filtered.append(a)
 
@@ -1849,21 +1839,15 @@ class ApplicationViewSet(viewsets.ModelViewSet):
             all_needed_ids = set()
 
             for item in date_filtered:
-                p = find_parent_job(item) or item
-                code = get_remark_field(p[5], 'Job Code')
+                code = get_remark_field(item[5], 'Job Code')
                 if not code or code == 'N/A':
-                    if not p[1]:
-                        code = f'PPW-{str(p[0]).zfill(4)}'
-                if not code or code == 'N/A':
-                    continue
+                    code = f'PPW-{str(item[0]).zfill(4)}'
                 key = code.upper().strip()
                 if key not in groups_by_code:
                     ordered_group_keys.append(key)
-                    parent_by_key[key] = find_parent_job(item)
+                    parent_by_key[key] = item
                 groups_by_code[key].append(item)
                 all_needed_ids.add(item[0])
-                if parent_by_key[key]:
-                    all_needed_ids.add(parent_by_key[key][0])
 
             needed_instances = {
                 app.id: app for app in Application.objects.filter(id__in=all_needed_ids)

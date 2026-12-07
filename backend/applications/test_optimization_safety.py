@@ -26,6 +26,7 @@ from applications.views import (
     invalidate_hierarchy_stats_cache,
     HIERARCHY_STATS_VERSION_CACHE_KEY,
 )
+import applications.views as app_views
 from applications.serializers import ApplicationSerializer
 
 
@@ -318,7 +319,14 @@ class CacheFreshnessAndSignalsTests(TestCase):
 
     def setUp(self):
         cache.clear()
+        app_views._REDIS_AVAILABLE = None
+        app_views._LAST_REDIS_CHECK = 0
         self.admin = User.objects.create(email='cache_admin@example.com', role=Role.ADMIN, is_active=True)
+
+    def tearDown(self):
+        cache.clear()
+        app_views._REDIS_AVAILABLE = None
+        app_views._LAST_REDIS_CHECK = 0
 
     def test_application_save_increments_cache_version(self):
         v1 = get_hierarchy_stats_version()

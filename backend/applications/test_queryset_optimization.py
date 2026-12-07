@@ -415,10 +415,24 @@ class ApplicationViewSetQuerysetOptimizationRegressionTests(TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(view.get_queryset().count(), 3)
 
-        # Search for exact ID of cand1
-        view_id = self._get_view(self.admin, {"global_search": str(self.cand1.id)})
+        # Search for exact ID using a deterministic non-colliding ID (within this test's transaction)
+        id_target = Application.objects.create(
+            id=990074829,
+            candidate_name="Unique ID Target",
+            candidate_email="unique_id_target@example.com",
+            candidate_phone="5550006666",
+            position="QA Automation Engineer",
+            client_name="Delta Corp",
+            technology="Pytest",
+            experience=2.0,
+            assigned_employee=self.analyst1,
+            recruiter=self.analyst1.email,
+            status="Submitted",
+            remarks="Job Code: PPW-8888",
+        )
+        view_id = self._get_view(self.admin, {"global_search": str(id_target.id)})
         ids_id = list(view_id.get_queryset().values_list("id", flat=True))
-        self.assertEqual(ids_id, [self.cand1.id])
+        self.assertEqual(ids_id, [id_target.id])
         self.assertEqual(view_id.get_queryset().count(), 1)
 
     def test_status_filter(self):
