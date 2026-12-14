@@ -1,21 +1,17 @@
-import random
-import string
 import logging
 from rest_framework import viewsets, status, generics, permissions
 
 logger = logging.getLogger(__name__)
 
-from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from rest_framework_simplejwt.views import TokenObtainPairView
 from django.core.mail import send_mail
 from django.shortcuts import get_object_or_404
-from django.conf import settings
 from users.models import User, Role
 from users.serializers import (
     UserSerializer, UserCreateSerializer, CustomTokenObtainPairSerializer,
-    ChangePasswordSerializer, AdminResetPasswordSerializer, ForgotPasswordSerializer
+    ChangePasswordSerializer, AdminResetPasswordSerializer
 )
 from users.permissions import IsAdmin, IsManagerOrAbove
 
@@ -38,35 +34,6 @@ class ChangePasswordView(generics.UpdateAPIView):
         user.must_change_password = False
         user.save()
         return Response({"status": "Password updated successfully."}, status=status.HTTP_200_OK)
-
-class ForgotPasswordView(APIView):
-    permission_classes = [permissions.AllowAny]
-
-    def post(self, request):
-        serializer = ForgotPasswordSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        email = serializer.validated_data['email']
-        
-        try:
-            user = User.objects.get(email=email)
-            # Create a mock reset token/link (in prod this would be a secure token/uuid)
-            temp_pass = ''.join(random.choices(string.ascii_letters + string.digits, k=8))
-            user.set_password(temp_pass)
-            user.must_change_password = True
-            user.save()
-            
-            # Send notification email
-            send_mail(
-                'Password Reset Requested - People Prime ATS',
-                f'Hello {user.full_name},\n\nWe received a request to reset your password. Your new temporary password is: {temp_pass}\n\nPlease sign in using this password and update it immediately.',
-                settings.DEFAULT_FROM_EMAIL,
-                [email],
-                fail_silently=False,
-            )
-            return Response({"status": "Reset temporary password sent to your email."}, status=status.HTTP_200_OK)
-        except User.DoesNotExist:
-            # We return 200 to prevent user enumeration attacks
-            return Response({"status": "Reset email sent if the account exists."}, status=status.HTTP_200_OK)
 
 class UserViewSet(viewsets.ModelViewSet):
     queryset = User.objects.all().prefetch_related('reporting_to', 'teams')

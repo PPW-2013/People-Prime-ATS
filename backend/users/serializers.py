@@ -69,6 +69,3 @@ class ChangePasswordSerializer(serializers.Serializer):
 
 class AdminResetPasswordSerializer(serializers.Serializer):
     new_password = serializers.CharField(required=True, min_length=6)
-
-class ForgotPasswordSerializer(serializers.Serializer):
-    email = serializers.EmailField(required=True)
