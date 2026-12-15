@@ -13,7 +13,7 @@ const appPath = path.resolve(__dirname, '../src/App.tsx');
 
 describe('Admin Reset Password UI & Redemption Flow Regression Tests', () => {
   const userMgmtContent = fs.readFileSync(userManagementPath, 'utf-8');
-  const resetPwdContent = fs.readFileSync(resetPasswordPath, 'utf-8');
+  const resetPwdContent = fs.readFileSync(resetPasswordPath, 'utf-8').replace(/\r\n/g, '\n');
   const appContent = fs.readFileSync(appPath, 'utf-8');
 
   test('UserManagement calls authenticated admin-reset-password endpoint without client-side fake passwords', () => {
