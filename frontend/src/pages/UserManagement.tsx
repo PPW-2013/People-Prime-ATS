@@ -1,18 +1,18 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from '@mui/material/styles';
-import { 
-  Box, 
-  Card, 
-  Typography, 
-  Button, 
-  TextField, 
+import {
+  Box,
+  Card,
+  Typography,
+  Button,
+  TextField,
   Grid,
-  FormControl, 
-  InputLabel, 
-  Select, 
-  MenuItem, 
-  IconButton, 
+  FormControl,
+  InputLabel,
+  Select,
+  MenuItem,
+  IconButton,
   Avatar,
   Alert,
   Switch,
@@ -20,12 +20,13 @@ import {
   DialogTitle,
   DialogContent,
   DialogContentText,
-  DialogActions
+  DialogActions,
+  CircularProgress
 } from '@mui/material';
-import { 
-  Search, 
-  UserPlus, 
-  Key, 
+import {
+  Search,
+  UserPlus,
+  Key,
   Trash2
 } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../redux/store';
@@ -47,8 +48,11 @@ export const UserManagement: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [deleteConfirmUser, setDeleteConfirmUser] = useState<User | null>(null);
+  const [resetConfirmUser, setResetConfirmUser] = useState<User | null>(null);
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [resetError, setResetError] = useState('');
 
-  const [notification, setNotification] = useState<{ message: string; type: 'success' | 'info' } | null>(null);
+  const [notification, setNotification] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(null);
 
   const isAdmin = currentUser?.role === 'ADMIN';
 
@@ -87,8 +91,38 @@ export const UserManagement: React.FC = () => {
   };
 
   const handleResetPassword = (user: User) => {
-    const tempPass = Math.random().toString(36).slice(-8);
-    showToast(`Password reset link and new temporary password "${tempPass}" sent to ${user.email}.`, 'info');
+    if (resettingPassword) return;
+    setResetError('');
+    setResetConfirmUser(user);
+  };
+
+  const handleResetPasswordCancel = () => {
+    if (resettingPassword) return;
+    setResetError('');
+    setResetConfirmUser(null);
+  };
+
+  const handleResetPasswordConfirm = async () => {
+    if (!resetConfirmUser || resettingPassword) return;
+    setResettingPassword(true);
+    setResetError('');
+    try {
+      await api.post(`users/${encodeURIComponent(resetConfirmUser.id)}/admin-reset-password/`, {});
+      showToast(
+        `Password reset link sent to ${resetConfirmUser.full_name} (${resetConfirmUser.email}).`,
+        'success'
+      );
+      setResetConfirmUser(null);
+    } catch (err: any) {
+      const detail =
+        err?.response?.data?.detail ||
+        err?.response?.data?.status ||
+        'Failed to send password reset link. Please try again.';
+      setResetError(detail);
+      showToast(detail, 'error');
+    } finally {
+      setResettingPassword(false);
+    }
   };
 
   const handleDeleteClick = (user: User) => {
@@ -113,7 +147,7 @@ export const UserManagement: React.FC = () => {
     setDeleteConfirmUser(null);
   };
 
-  const showToast = (message: string, type: 'success' | 'info') => {
+  const showToast = (message: string, type: 'success' | 'info' | 'error') => {
     setNotification({ message, type });
     setTimeout(() => setNotification(null), 7000);
   };
@@ -151,9 +185,9 @@ export const UserManagement: React.FC = () => {
             </Button>
           </Box>
           {isAdmin && (
-            <Button 
-              variant="contained" 
-              startIcon={<UserPlus size={18} />} 
+            <Button
+              variant="contained"
+              startIcon={<UserPlus size={18} />}
               onClick={handleOpenCreate}
               sx={{ borderRadius: '8px' }}
             >
@@ -165,8 +199,8 @@ export const UserManagement: React.FC = () => {
 
       {/* Alert toasts */}
       {notification && (
-        <Alert 
-          severity={notification.type === 'success' ? 'success' : 'info'} 
+        <Alert
+          severity={notification.type}
           sx={{ mb: 3, borderRadius: '8px', boxShadow: theme.shadows[1] }}
           onClose={() => setNotification(null)}
         >
@@ -180,154 +214,155 @@ export const UserManagement: React.FC = () => {
         <>
           {/* Search filters */}
           <Card sx={{ p: 2, mb: 4 }}>
-        <Grid container spacing={2} alignItems="center">
-          <Grid item xs={12} md={6}>
-            <TextField
-              fullWidth
-              size="small"
-              placeholder="Search by full name, email prefix..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              InputProps={{
-                startAdornment: <Search size={16} style={{ marginRight: 8, color: '#94a3b8' }} />
-              }}
-            />
-          </Grid>
-          <Grid item xs={12} md={4}>
-            <FormControl fullWidth size="small">
-              <InputLabel>Filter by Role</InputLabel>
-              <Select
-                value={roleFilter}
-                label="Filter by Role"
-                onChange={(e) => setRoleFilter(e.target.value)}
-              >
-                <MenuItem value="ALL">All Roles</MenuItem>
-                <MenuItem value="CEO">CEO</MenuItem>
-                <MenuItem value="SENIOR_MANAGER">Senior Manager</MenuItem>
-                <MenuItem value="JUNIOR_MANAGER">Junior Manager</MenuItem>
-                <MenuItem value="TEAM_LEAD">Team Lead</MenuItem>
-                <MenuItem value="SUB_LEAD">Sub Lead</MenuItem>
-                <MenuItem value="SENIOR_ANALYST">Senior Analyst</MenuItem>
-                <MenuItem value="ASSOCIATE_ANALYST">Associate Analyst</MenuItem>
-              </Select>
-            </FormControl>
-          </Grid>
-          <Grid item xs={12} md={2} sx={{ textAlign: 'right' }}>
-            <Typography variant="caption" color="text.secondary" fontWeight={750}>
-              Total {filteredUsers.length} Users
-            </Typography>
-          </Grid>
-        </Grid>
-      </Card>
+            <Grid container spacing={2} alignItems="center">
+              <Grid item xs={12} md={6}>
+                <TextField
+                  fullWidth
+                  size="small"
+                  placeholder="Search by full name, email prefix..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  InputProps={{
+                    startAdornment: <Search size={16} style={{ marginRight: 8, color: '#94a3b8' }} />
+                  }}
+                />
+              </Grid>
+              <Grid item xs={12} md={4}>
+                <FormControl fullWidth size="small">
+                  <InputLabel>Filter by Role</InputLabel>
+                  <Select
+                    value={roleFilter}
+                    label="Filter by Role"
+                    onChange={(e) => setRoleFilter(e.target.value)}
+                  >
+                    <MenuItem value="ALL">All Roles</MenuItem>
+                    <MenuItem value="CEO">CEO</MenuItem>
+                    <MenuItem value="SENIOR_MANAGER">Senior Manager</MenuItem>
+                    <MenuItem value="JUNIOR_MANAGER">Junior Manager</MenuItem>
+                    <MenuItem value="TEAM_LEAD">Team Lead</MenuItem>
+                    <MenuItem value="SUB_LEAD">Sub Lead</MenuItem>
+                    <MenuItem value="SENIOR_ANALYST">Senior Analyst</MenuItem>
+                    <MenuItem value="ASSOCIATE_ANALYST">Associate Analyst</MenuItem>
+                  </Select>
+                </FormControl>
+              </Grid>
+              <Grid item xs={12} md={2} sx={{ textAlign: 'right' }}>
+                <Typography variant="caption" color="text.secondary" fontWeight={750}>
+                  Total {filteredUsers.length} Users
+                </Typography>
+              </Grid>
+            </Grid>
+          </Card>
 
-      {/* Grid Table */}
-      <Card>
-        <Box sx={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-            <thead>
-              <tr style={{ borderBottom: `2px solid ${theme.palette.divider}`, backgroundColor: theme.palette.mode === 'light' ? '#f8fafc' : '#101726' }}>
-                <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Employee</th>
-                <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Role</th>
-                <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Reporting Line</th>
-                <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Team</th>
-                <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Joined Date</th>
-                <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Active</th>
-                {isAdmin && <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary, textAlign: 'center' }}>Delete</th>}
-                {isAdmin && <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary, textAlign: 'center' }}>Actions</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {filteredUsers.map((u) => (
-                <tr key={u.id} style={{ borderBottom: `1px solid ${theme.palette.divider}`, opacity: u.is_active ? 1 : 0.6 }}>
-                  <td style={{ padding: '4px 8px', display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                    <Avatar sx={{ bgcolor: '#4f46e5', fontWeight: 700, width: 28, height: 28, fontSize: '0.8rem' }}>
-                      {u.full_name.charAt(0)}
-                    </Avatar>
-                    <Box>
-                      <Typography variant="body2" sx={{ fontSize: '0.75rem', fontWeight: 750 }}>{u.full_name}</Typography>
-                      <Typography variant="caption" sx={{ fontSize: '0.7rem' }} color="text.secondary">{u.email}</Typography>
-                    </Box>
-                  </td>
-                  <td style={{ padding: '4px 8px' }}>
-                    <Typography 
-                      variant="body2" 
-                      sx={{ 
-                        fontSize: '0.75rem',
-                        color: 'text.primary'
-                      }}
-                    >
-                      {u.role.replace('_', ' ')}
-                    </Typography>
-                  </td>
-                  <td style={{ padding: '4px 8px' }}>
-                    <Typography variant="body2" sx={{ fontSize: '0.75rem' }}>
-                      {u.reporting_to_list && u.reporting_to_list.length > 0 
-                        ? u.reporting_to_list.map((m: any) => m.full_name).join(', ') 
-                        : '-'}
-                    </Typography>
-                  </td>
-                  <td style={{ padding: '4px 8px' }}>
-                    <Typography variant="body2" sx={{ fontSize: '0.75rem', fontWeight: 600 }}>
-                      {u.teams && u.teams.length > 0 
-                        ? u.teams.map(t => t.name).join(', ') 
-                        : 'Unassigned'}
-                    </Typography>
-                  </td>
-                  <td style={{ padding: '4px 8px' }}>
-                    <Typography variant="body2" sx={{ fontSize: '0.75rem' }} color="text.secondary">{u.date_of_joining}</Typography>
-                  </td>
-                  <td style={{ padding: '4px 8px' }}>
-                    <Switch
-                      checked={u.is_active}
-                      onChange={() => handleToggleActive(u)}
-                      disabled={!isAdmin || u.id === currentUser?.id}
-                      color="primary"
-                      size="small"
-                    />
-                  </td>
-                  {isAdmin && (
-                    <td style={{ padding: '4px 8px', textAlign: 'center' }}>
-                      <IconButton 
-                        color="error" 
-                        onClick={() => handleDeleteClick(u)}
-                        disabled={u.id === currentUser?.id}
-                        title="Delete User"
-                        sx={{ bgcolor: 'action.hover', p: 0.5, borderRadius: '6px' }}
-                        size="small"
-                      >
-                        <Trash2 size={14} />
-                      </IconButton>
-                    </td>
-                  )}
-                  {isAdmin && (
-                    <td style={{ padding: '4px 8px', textAlign: 'center' }}>
-                      <Box sx={{ display: 'flex', gap: 1, justifyContent: 'center' }}>
-                        <Button 
-                          variant="outlined" 
-                          size="small" 
-                          onClick={() => handleOpenEdit(u)}
-                          sx={{ borderRadius: '6px', fontSize: '0.7rem', py: 0.2, px: 1, minWidth: 'auto' }}
+          {/* Grid Table */}
+          <Card>
+            <Box sx={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                <thead>
+                  <tr style={{ borderBottom: `2px solid ${theme.palette.divider}`, backgroundColor: theme.palette.mode === 'light' ? '#f8fafc' : '#101726' }}>
+                    <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Employee</th>
+                    <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Role</th>
+                    <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Reporting Line</th>
+                    <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Team</th>
+                    <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Joined Date</th>
+                    <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary }}>Active</th>
+                    {isAdmin && <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary, textAlign: 'center' }}>Delete</th>}
+                    {isAdmin && <th style={{ padding: '6px 8px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: theme.palette.text.secondary, textAlign: 'center' }}>Actions</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredUsers.map((u) => (
+                    <tr key={u.id} style={{ borderBottom: `1px solid ${theme.palette.divider}`, opacity: u.is_active ? 1 : 0.6 }}>
+                      <td style={{ padding: '4px 8px', display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                        <Avatar sx={{ bgcolor: '#4f46e5', fontWeight: 700, width: 28, height: 28, fontSize: '0.8rem' }}>
+                          {u.full_name.charAt(0)}
+                        </Avatar>
+                        <Box>
+                          <Typography variant="body2" sx={{ fontSize: '0.75rem', fontWeight: 750 }}>{u.full_name}</Typography>
+                          <Typography variant="caption" sx={{ fontSize: '0.7rem' }} color="text.secondary">{u.email}</Typography>
+                        </Box>
+                      </td>
+                      <td style={{ padding: '4px 8px' }}>
+                        <Typography
+                          variant="body2"
+                          sx={{
+                            fontSize: '0.75rem',
+                            color: 'text.primary'
+                          }}
                         >
-                          Edit
-                        </Button>
-                        <IconButton 
-                          color="warning" 
-                          onClick={() => handleResetPassword(u)}
-                          title="Reset Password"
-                          sx={{ bgcolor: 'action.hover', p: 0.5, borderRadius: '6px' }}
+                          {u.role.replace('_', ' ')}
+                        </Typography>
+                      </td>
+                      <td style={{ padding: '4px 8px' }}>
+                        <Typography variant="body2" sx={{ fontSize: '0.75rem' }}>
+                          {u.reporting_to_list && u.reporting_to_list.length > 0
+                            ? u.reporting_to_list.map((m: any) => m.full_name).join(', ')
+                            : '-'}
+                        </Typography>
+                      </td>
+                      <td style={{ padding: '4px 8px' }}>
+                        <Typography variant="body2" sx={{ fontSize: '0.75rem', fontWeight: 600 }}>
+                          {u.teams && u.teams.length > 0
+                            ? u.teams.map(t => t.name).join(', ')
+                            : 'Unassigned'}
+                        </Typography>
+                      </td>
+                      <td style={{ padding: '4px 8px' }}>
+                        <Typography variant="body2" sx={{ fontSize: '0.75rem' }} color="text.secondary">{u.date_of_joining}</Typography>
+                      </td>
+                      <td style={{ padding: '4px 8px' }}>
+                        <Switch
+                          checked={u.is_active}
+                          onChange={() => handleToggleActive(u)}
+                          disabled={!isAdmin || u.id === currentUser?.id}
+                          color="primary"
                           size="small"
-                        >
-                          <Key size={14} />
-                        </IconButton>
-                      </Box>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Box>
-      </Card>
+                        />
+                      </td>
+                      {isAdmin && (
+                        <td style={{ padding: '4px 8px', textAlign: 'center' }}>
+                          <IconButton
+                            color="error"
+                            onClick={() => handleDeleteClick(u)}
+                            disabled={u.id === currentUser?.id}
+                            title="Delete User"
+                            sx={{ bgcolor: 'action.hover', p: 0.5, borderRadius: '6px' }}
+                            size="small"
+                          >
+                            <Trash2 size={14} />
+                          </IconButton>
+                        </td>
+                      )}
+                      {isAdmin && (
+                        <td style={{ padding: '4px 8px', textAlign: 'center' }}>
+                          <Box sx={{ display: 'flex', gap: 1, justifyContent: 'center' }}>
+                            <Button
+                              variant="outlined"
+                              size="small"
+                              onClick={() => handleOpenEdit(u)}
+                              sx={{ borderRadius: '6px', fontSize: '0.7rem', py: 0.2, px: 1, minWidth: 'auto' }}
+                            >
+                              Edit
+                            </Button>
+                            <IconButton
+                              color="warning"
+                              onClick={() => handleResetPassword(u)}
+                              disabled={resettingPassword}
+                              title="Reset Password"
+                              sx={{ bgcolor: 'action.hover', p: 0.5, borderRadius: '6px' }}
+                              size="small"
+                            >
+                              <Key size={14} />
+                            </IconButton>
+                          </Box>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Box>
+          </Card>
         </>
       )}
 
@@ -357,6 +392,56 @@ export const UserManagement: React.FC = () => {
           </Button>
           <Button onClick={handleDeleteConfirm} color="error" variant="contained" autoFocus sx={{ borderRadius: '8px' }}>
             Delete
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Reset Password Confirmation Dialog */}
+      <Dialog
+        open={Boolean(resetConfirmUser)}
+        onClose={handleResetPasswordCancel}
+        PaperProps={{
+          sx: {
+            borderRadius: '12px',
+            p: 1.5,
+            minWidth: 360
+          }
+        }}
+      >
+        <DialogTitle sx={{ fontWeight: 800 }}>Confirm Password Reset</DialogTitle>
+        <DialogContent>
+          <DialogContentText sx={{ color: 'text.primary', fontSize: '0.95rem' }}>
+            Send a single-use password reset link to{' '}
+            <strong>{resetConfirmUser?.full_name}</strong> ({resetConfirmUser?.email})?
+            <br />
+            <span style={{ color: theme.palette.text.secondary, fontSize: '0.85rem' }}>
+              Their current password remains usable until they open the link and set a new password.
+            </span>
+          </DialogContentText>
+          {resetError && (
+            <Alert severity="error" sx={{ mt: 2, borderRadius: '8px' }}>
+              {resetError}
+            </Alert>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button
+            onClick={handleResetPasswordCancel}
+            variant="outlined"
+            disabled={resettingPassword}
+            sx={{ borderRadius: '8px' }}
+          >
+            Cancel
+          </Button>
+          <Button
+            onClick={handleResetPasswordConfirm}
+            color="warning"
+            variant="contained"
+            disabled={resettingPassword}
+            startIcon={resettingPassword ? <CircularProgress size={16} color="inherit" /> : null}
+            sx={{ borderRadius: '8px' }}
+          >
+            {resettingPassword ? 'Sending...' : 'Send Reset Link'}
           </Button>
         </DialogActions>
       </Dialog>

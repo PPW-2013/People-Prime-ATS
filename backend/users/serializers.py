@@ -1,5 +1,7 @@
 from rest_framework import serializers
-from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.exceptions import AuthenticationFailed
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer, TokenRefreshSerializer
+from rest_framework_simplejwt.settings import api_settings
 from users.models import User, Role
 from teams.models import Team
 
@@ -61,11 +63,44 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         token['email'] = user.email
         token['role'] = user.role
         token['must_change_password'] = user.must_change_password
+        token['token_version'] = user.token_version
         return token
+
+
+class CustomTokenRefreshSerializer(TokenRefreshSerializer):
+    """Reject refresh tokens whose token_version no longer matches the user."""
+
+    def validate(self, attrs):
+        refresh = self.token_class(attrs['refresh'])
+        user_id = refresh.payload.get(api_settings.USER_ID_CLAIM)
+        user = None
+        if user_id:
+            user = User.objects.filter(**{api_settings.USER_ID_FIELD: user_id}).first()
+        token_version = refresh.payload.get('token_version')
+        if user is None or token_version is None or token_version != user.token_version:
+            raise AuthenticationFailed(
+                'Your session is no longer valid. Please sign in again.',
+                code='token_not_valid',
+            )
+        return super().validate(attrs)
 
 class ChangePasswordSerializer(serializers.Serializer):
     old_password = serializers.CharField(required=True)
     new_password = serializers.CharField(required=True, min_length=6)
 
-class AdminResetPasswordSerializer(serializers.Serializer):
-    new_password = serializers.CharField(required=True, min_length=6)
+
+class PasswordResetValidateSerializer(serializers.Serializer):
+    uid = serializers.CharField(required=True)
+    token = serializers.CharField(required=True)
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    uid = serializers.CharField(required=True)
+    token = serializers.CharField(required=True)
+    new_password = serializers.CharField(required=True, write_only=True, min_length=8)
+    confirm_password = serializers.CharField(required=True, write_only=True)
+
+    def validate(self, attrs):
+        if attrs['new_password'] != attrs['confirm_password']:
+            raise serializers.ValidationError({'confirm_password': ['Passwords do not match.']})
+        return attrs
