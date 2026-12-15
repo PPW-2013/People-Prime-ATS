@@ -109,7 +109,7 @@ export const UserManagement: React.FC = () => {
     try {
       await api.post(`users/${encodeURIComponent(resetConfirmUser.id)}/admin-reset-password/`, {});
       showToast(
-        `Password reset link sent to ${resetConfirmUser.full_name} (${resetConfirmUser.email}).`,
+        `Temporary password emailed to ${resetConfirmUser.full_name} (${resetConfirmUser.email}).`,
         'success'
       );
       setResetConfirmUser(null);
@@ -117,7 +117,7 @@ export const UserManagement: React.FC = () => {
       const detail =
         err?.response?.data?.detail ||
         err?.response?.data?.status ||
-        'Failed to send password reset link. Please try again.';
+        'Failed to email the temporary password. Please try again.';
       setResetError(detail);
       showToast(detail, 'error');
     } finally {
@@ -411,11 +411,11 @@ export const UserManagement: React.FC = () => {
         <DialogTitle sx={{ fontWeight: 800 }}>Confirm Password Reset</DialogTitle>
         <DialogContent>
           <DialogContentText sx={{ color: 'text.primary', fontSize: '0.95rem' }}>
-            Send a single-use password reset link to{' '}
+            Reset the password and email a temporary password to{' '}
             <strong>{resetConfirmUser?.full_name}</strong> ({resetConfirmUser?.email})?
             <br />
             <span style={{ color: theme.palette.text.secondary, fontSize: '0.85rem' }}>
-              Their current password remains usable until they open the link and set a new password.
+              Their current password and sessions will stop working. They’ll need to change the temporary password after signing in.
             </span>
           </DialogContentText>
           {resetError && (
@@ -441,7 +441,7 @@ export const UserManagement: React.FC = () => {
             startIcon={resettingPassword ? <CircularProgress size={16} color="inherit" /> : null}
             sx={{ borderRadius: '8px' }}
           >
-            {resettingPassword ? 'Sending...' : 'Send Reset Link'}
+            {resettingPassword ? 'Sending...' : 'Reset & Email Password'}
           </Button>
         </DialogActions>
       </Dialog>

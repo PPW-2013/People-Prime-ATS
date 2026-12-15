@@ -1,20 +1,13 @@
-import hashlib
 import logging
 import secrets
-from datetime import timedelta
 
 from django.conf import settings
-from django.contrib.auth.password_validation import validate_password
-from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
 from django.db import transaction
 from django.utils import timezone
-from django.utils.encoding import force_bytes, force_str
-from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from rest_framework import generics, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from users.authentication import revoke_user_tokens
@@ -24,59 +17,11 @@ from users.serializers import (
     ChangePasswordSerializer,
     CustomTokenObtainPairSerializer,
     CustomTokenRefreshSerializer,
-    PasswordResetConfirmSerializer,
-    PasswordResetValidateSerializer,
     UserCreateSerializer,
     UserSerializer,
 )
 
 logger = logging.getLogger(__name__)
-
-INVALID_RESET_LINK_MESSAGE = "This password reset link is invalid or has expired."
-
-
-def _hash_reset_token(raw_token: str) -> str:
-    """Return the SHA-256 hex digest of a raw password reset token."""
-    return hashlib.sha256(raw_token.encode('utf-8')).hexdigest()
-
-
-def _decode_reset_uid(uid: str):
-    """Decode a URL-safe base64 user identifier into a User instance or None."""
-    try:
-        email = force_str(urlsafe_base64_decode(uid))
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not email:
-        return None
-    return User.objects.filter(pk=email).first()
-
-
-def _resolve_active_reset_token(uid: str, raw_token: str, *, lock: bool = False):
-    """
-    Look up and validate a reset token without mutating it.
-
-    Returns (user, token_obj, failure_reason) where failure_reason is None when valid.
-    """
-    user = _decode_reset_uid(uid)
-    if user is None or not raw_token:
-        return user, None, 'INVALID_TOKEN'
-
-    qs = PasswordResetToken.objects.filter(
-        user=user,
-        token_hash=_hash_reset_token(raw_token),
-    )
-    if lock:
-        qs = qs.select_for_update()
-
-    token_obj = qs.first()
-    if token_obj is None:
-        return user, None, 'INVALID_TOKEN'
-    if token_obj.used_at is not None:
-        return user, None, 'TOKEN_ALREADY_USED'
-    if timezone.now() > token_obj.expires_at:
-        return user, None, 'TOKEN_EXPIRED'
-    return user, token_obj, None
-
 
 def _record_reset_audit(
     *,
@@ -137,87 +82,6 @@ class ChangePasswordView(generics.UpdateAPIView):
         return Response({"status": "Password updated successfully."}, status=status.HTTP_200_OK)
 
 
-class ValidatePasswordResetTokenView(APIView):
-    """Verify whether a password reset link is currently valid without consuming it."""
-
-    permission_classes = [permissions.AllowAny]
-
-    def post(self, request):
-        serializer = PasswordResetValidateSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-
-        user, token_obj, reason = _resolve_active_reset_token(
-            serializer.validated_data['uid'],
-            serializer.validated_data['token'],
-        )
-        if token_obj is None:
-            _record_reset_audit(
-                action_type=PasswordResetAudit.ACTION_REJECTED,
-                outcome=reason or 'INVALID_TOKEN',
-                target_email=user.email if user else 'unknown',
-                target_user=user,
-                detail='Reset link validation failed.',
-            )
-            return Response({'detail': INVALID_RESET_LINK_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
-
-        return Response({'valid': True, 'email': user.email}, status=status.HTTP_200_OK)
-
-
-class ConfirmPasswordResetView(APIView):
-    """Redeem a valid single-use reset link and set the associate's new password."""
-
-    permission_classes = [permissions.AllowAny]
-
-    def post(self, request):
-        serializer = PasswordResetConfirmSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-
-        uid = serializer.validated_data['uid']
-        raw_token = serializer.validated_data['token']
-        new_password = serializer.validated_data['new_password']
-
-        with transaction.atomic():
-            user, token_obj, reason = _resolve_active_reset_token(uid, raw_token, lock=True)
-            if token_obj is None:
-                _record_reset_audit(
-                    action_type=PasswordResetAudit.ACTION_REJECTED,
-                    outcome=reason or 'INVALID_TOKEN',
-                    target_email=user.email if user else 'unknown',
-                    target_user=user,
-                    detail='Reset link redemption rejected.',
-                )
-                return Response({'detail': INVALID_RESET_LINK_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
-
-            try:
-                validate_password(new_password, user=user)
-            except DjangoValidationError as exc:
-                return Response({'new_password': list(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
-
-            now = timezone.now()
-            token_obj.used_at = now
-            token_obj.save(update_fields=['used_at'])
-
-            user.set_password(new_password)
-            user.must_change_password = False
-            user.token_version = (user.token_version or 0) + 1
-            user.save(update_fields=['password', 'must_change_password', 'token_version'])
-            revoke_user_tokens(user, save_user=False)
-
-            _record_reset_audit(
-                action_type=PasswordResetAudit.ACTION_REDEEMED,
-                outcome='PASSWORD_UPDATED',
-                target_email=user.email,
-                target_user=user,
-                initiated_by=token_obj.initiated_by,
-                detail='Associate redeemed single-use password reset link.',
-            )
-
-        return Response(
-            {'status': 'Password has been reset successfully. You may now sign in.'},
-            status=status.HTTP_200_OK,
-        )
-
-
 class UserViewSet(viewsets.ModelViewSet):
     queryset = User.objects.all().prefetch_related('reporting_to', 'teams')
     serializer_class = UserSerializer
@@ -269,60 +133,50 @@ class UserViewSet(viewsets.ModelViewSet):
             "is_active": user.is_active
         }, status=status.HTTP_200_OK)
 
-    # Admin reset password link dispatch (leaves current password intact until redeemed)
     @action(detail=True, methods=['post'], url_path='admin-reset-password')
     def admin_reset_password(self, request, pk=None):
-        user = self.get_object()
-        raw_token = secrets.token_urlsafe(32)
-        token_hash = _hash_reset_token(raw_token)
-        ttl_seconds = getattr(settings, 'PASSWORD_RESET_LINK_TIMEOUT_SECONDS', 1800)
-        expires_at = timezone.now() + timedelta(seconds=ttl_seconds)
+        target = self.get_object()
+        temporary_password = secrets.token_urlsafe(24)
 
-        token_obj = PasswordResetToken.objects.create(
-            user=user,
-            initiated_by=request.user,
-            token_hash=token_hash,
-            expires_at=expires_at,
-        )
-
-        uid = urlsafe_base64_encode(force_bytes(user.pk))
-        frontend_base = getattr(settings, 'FRONTEND_URL', 'https://ats.people-prime.com').rstrip('/')
-        reset_link = f"{frontend_base}/reset-password#uid={uid}&token={raw_token}"
-        expiry_minutes = max(1, ttl_seconds // 60)
-
-        try:
-            send_mail(
-                'Password Reset Link - People Prime ATS',
-                f'Hello {user.full_name},\n\n'
-                f'An administrator has initiated a password reset for your People Prime ATS account.\n'
-                f'Use the single-use link below within {expiry_minutes} minutes to choose a new password:\n\n'
-                f'{reset_link}\n\n'
-                f'Your current password remains active until you complete this reset.\n'
-                f'If you did not expect this email, please contact your administrator.',
-                settings.DEFAULT_FROM_EMAIL,
-                [user.email],
-                fail_silently=False,
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=target.pk)
+            user.set_password(temporary_password)
+            user.must_change_password = True
+            revoke_user_tokens(user, save_user=False)
+            user.save(update_fields=['password', 'must_change_password', 'token_version'])
+            PasswordResetToken.objects.filter(user=user, used_at__isnull=True).update(
+                used_at=timezone.now(),
             )
-        except Exception as exc:
-            token_obj.delete()
+
+            try:
+                sent = send_mail(
+                    'Password Reset Requested - People Prime ATS',
+                    f'Hello {user.full_name},\n\n'
+                    'We received a request to reset your password. '
+                    f'Your new temporary password is: {temporary_password}\n\n'
+                    'Please sign in using this password and update it immediately.',
+                    settings.DEFAULT_FROM_EMAIL,
+                    [user.email],
+                    fail_silently=False,
+                )
+            except Exception:
+                sent = 0
+
+            if not sent:
+                transaction.set_rollback(True)
+
+        if not sent:
             _record_reset_audit(
                 action_type=PasswordResetAudit.ACTION_INITIATED,
                 outcome='EMAIL_FAILED',
                 target_email=user.email,
                 target_user=user,
                 initiated_by=request.user,
-                detail=f'Email dispatch failed: {exc.__class__.__name__}',
             )
             return Response(
-                {"detail": "Failed to send password reset email. The associate's current password was not changed."},
+                {'detail': "Failed to send the temporary password. The associate's password was not changed."},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
-
-        # Supersede any older unused reset links once the new email succeeds
-        PasswordResetToken.objects.filter(
-            user=user,
-            used_at__isnull=True,
-        ).exclude(pk=token_obj.pk).update(used_at=timezone.now())
 
         _record_reset_audit(
             action_type=PasswordResetAudit.ACTION_INITIATED,
@@ -330,15 +184,8 @@ class UserViewSet(viewsets.ModelViewSet):
             target_email=user.email,
             target_user=user,
             initiated_by=request.user,
-            detail='Single-use password reset link emailed.',
         )
-        return Response(
-            {
-                "status": f"Password reset link sent to {user.email}.",
-                "email": user.email,
-            },
-            status=status.HTTP_200_OK,
-        )
+        return Response({'status': 'Temporary password emailed.', 'email': user.email})
 
     # Visual tree mapping of reporting hierarchy
     @action(detail=False, methods=['get'], url_path='hierarchy')

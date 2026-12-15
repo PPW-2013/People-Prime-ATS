@@ -8,12 +8,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const userManagementPath = path.resolve(__dirname, '../src/pages/UserManagement.tsx');
-const resetPasswordPath = path.resolve(__dirname, '../src/pages/ResetPassword.tsx');
 const appPath = path.resolve(__dirname, '../src/App.tsx');
 
 describe('Admin Reset Password UI & Redemption Flow Regression Tests', () => {
   const userMgmtContent = fs.readFileSync(userManagementPath, 'utf-8');
-  const resetPwdContent = fs.readFileSync(resetPasswordPath, 'utf-8').replace(/\r\n/g, '\n');
   const appContent = fs.readFileSync(appPath, 'utf-8');
 
   test('UserManagement calls authenticated admin-reset-password endpoint without client-side fake passwords', () => {
@@ -52,23 +50,9 @@ describe('Admin Reset Password UI & Redemption Flow Regression Tests', () => {
     );
   });
 
-  test('Public ResetPassword page is routed and reads fragment params into publicApi POST bodies', () => {
-    assert.ok(
-      appContent.includes('path="/reset-password"'),
-      'App routes must include /reset-password'
-    );
-    assert.ok(
-      resetPwdContent.includes('location.hash') && !resetPwdContent.includes('useSearchParams'),
-      'ResetPassword must read uid and token from URL fragment (location.hash), not query search params'
-    );
-    assert.ok(
-      resetPwdContent.includes("publicApi\n      .post('auth/reset-password/validate/'") ||
-        resetPwdContent.includes("publicApi.post('auth/reset-password/validate/'"),
-      'ResetPassword must validate token via publicApi'
-    );
-    assert.ok(
-      resetPwdContent.includes("publicApi.post('auth/reset-password/confirm/'"),
-      'ResetPassword must redeem token via publicApi'
-    );
+  test('Admin reset explains the temporary password and has no public reset page', () => {
+    assert.ok(userMgmtContent.includes('Reset & Email Password'));
+    assert.ok(userMgmtContent.includes('Their current password and sessions will stop working'));
+    assert.ok(!appContent.includes('path="/reset-password"'));
   });
 });

@@ -6,7 +6,6 @@ import { getAppTheme } from './theme';
 import { useAppSelector } from './redux/store';
 import { MainLayout } from './layouts/MainLayout';
 import { Login } from './pages/Login';
-import { ResetPassword } from './pages/ResetPassword';
 import { Dashboard } from './pages/Dashboard';
 import { UserManagement } from './pages/UserManagement';
 import { CreateEditUser } from './pages/CreateEditUser';
@@ -79,7 +78,6 @@ export const App: React.FC = () => {
         <Routes>
           {/* Public Portal */}
           <Route path="/login" element={<Login themeMode={themeMode} toggleTheme={toggleTheme} />} />
-          <Route path="/reset-password" element={<ResetPassword themeMode={themeMode} toggleTheme={toggleTheme} />} />
           {/* Public Candidate Portal (Foundit & job boards apply flow) */}
           <Route path="/job-details" element={<PublicJobDetails themeMode={themeMode} toggleTheme={toggleTheme} />} />
           <Route path="/job-details/:jobId" element={<PublicJobDetails themeMode={themeMode} toggleTheme={toggleTheme} />} />
