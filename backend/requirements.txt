@@ -10,6 +10,7 @@ sqlalchemy>=2.0.0
 pypdf>=4.0.0
 docx2txt>=0.8
 django-storages>=1.14
+django-cloudinary-storage==0.3.0
 boto3>=1.34.0
 openai
 scikit-learn
