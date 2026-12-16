@@ -193,6 +193,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'applications.integrations.foundit.tasks.sync_all_foundit_jobs_task',
         'schedule': crontab(minute='*/30'),  # Runs every 30 minutes
     },
+    'daily-team-lead-submitted-reminder': {
+        'task': 'applications.tasks.send_team_lead_submitted_reminder_task',
+        'schedule': crontab(hour=4, minute=30),  # 10:00 AM IST (04:30 UTC)
+    },
 }
 CELERY_TIMEZONE = TIME_ZONE
 
