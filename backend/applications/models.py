@@ -16,6 +16,26 @@ class ApplicationStatus(models.TextChoices):
     REJECTED = 'Rejected', 'Rejected'
     ON_HOLD = 'On Hold', 'On Hold'
     CLOSED = 'Closed', 'Closed'
+    SCREEN_REJECT = 'Screen reject', 'Screen reject'
+    CANDIDATE_DROP = 'Candidate drop', 'Candidate drop'
+    L1_SCHEDULED = 'L1 scheduled', 'L1 scheduled'
+    L1_SELECTED = 'L1 selected', 'L1 selected'
+    L1_REJECTED = 'L1 rejected', 'L1 rejected'
+    L2_SCHEDULED = 'L2 scheduled', 'L2 scheduled'
+    L2_SELECTED = 'L2 selected', 'L2 selected'
+    L2_REJECTED = 'L2 rejected', 'L2 rejected'
+
+
+RESTRICTED_TEAM_LEAD_STATUSES = frozenset({
+    ApplicationStatus.SCREEN_REJECT,
+    ApplicationStatus.CANDIDATE_DROP,
+    ApplicationStatus.L1_SCHEDULED,
+    ApplicationStatus.L1_SELECTED,
+    ApplicationStatus.L1_REJECTED,
+    ApplicationStatus.L2_SCHEDULED,
+    ApplicationStatus.L2_SELECTED,
+    ApplicationStatus.L2_REJECTED,
+})
 
 class Application(models.Model):
     candidate_name = models.CharField(max_length=255, blank=True, default='')

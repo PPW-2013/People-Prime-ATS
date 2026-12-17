@@ -1,8 +1,44 @@
 import re
 from rest_framework import serializers
-from applications.models import Application, Note, CareerPortalApplicant
+from rest_framework.exceptions import PermissionDenied
+from applications.models import (
+    Application,
+    CareerPortalApplicant,
+    Note,
+    RESTRICTED_TEAM_LEAD_STATUSES,
+)
 from users.serializers import UserMinimalSerializer
-from users.models import User
+from users.models import Role, User
+
+LEAD_ONLY_STATUS_ROLES = (Role.TEAM_LEAD, Role.SUB_LEAD)
+
+
+def can_user_assign_restricted_status(user):
+    """Return True only when user is authenticated with TEAM_LEAD or SUB_LEAD role."""
+    return bool(
+        user
+        and user.is_authenticated
+        and getattr(user, 'role', None) in LEAD_ONLY_STATUS_ROLES
+    )
+
+
+def enforce_restricted_status_permission(user, requested_status, current_status=None):
+    """
+    Deny non-Team-Lead/non-Sub-Lead attempts to set or change a status to any of
+    the eight lead-only screening and L1/L2 statuses while allowing edits that
+    leave an existing restricted status unchanged.
+    """
+    if requested_status is None:
+        return
+    normalized = requested_status.strip() if isinstance(requested_status, str) else requested_status
+    if normalized not in RESTRICTED_TEAM_LEAD_STATUSES:
+        return
+    if current_status is not None and normalized == current_status:
+        return
+    if not can_user_assign_restricted_status(user):
+        raise PermissionDenied(
+            "Only Team Leads and Sub Leads are allowed to set Screen reject, Candidate drop, or L1/L2 applicant statuses."
+        )
 
 class NoteSerializer(serializers.ModelSerializer):
     author = UserMinimalSerializer(read_only=True)
@@ -69,6 +105,14 @@ class ApplicationSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        request = self.context.get('request')
+        if request is not None and 'status' in attrs:
+            current_status = getattr(self.instance, 'status', None) if self.instance else None
+            enforce_restricted_status_permission(
+                getattr(request, 'user', None),
+                attrs.get('status'),
+                current_status=current_status,
+            )
         candidate_name = attrs.get('candidate_name', getattr(self.instance, 'candidate_name', ''))
         if not candidate_name:
             country = attrs.get('country')

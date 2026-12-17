@@ -12,7 +12,7 @@ from django.utils import timezone
 from applications.models import Application, Note, CareerPortalApplicant, JobBoardPosting
 from applications.serializers import (
     ApplicationSerializer, ApplicationCreateSerializer, NoteSerializer,
-    CareerPortalApplicantSerializer
+    CareerPortalApplicantSerializer, enforce_restricted_status_permission
 )
 from users.models import User, Role
 from teams.models import Team
@@ -297,10 +297,25 @@ class ApplicationViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("Only Administrators are allowed to delete records.")
         return super().destroy(request, *args, **kwargs)
 
+    def create(self, request, *args, **kwargs):
+        if 'status' in request.data:
+            enforce_restricted_status_permission(
+                request.user,
+                request.data.get('status'),
+                current_status=None,
+            )
+        return super().create(request, *args, **kwargs)
+
     def update(self, request, *args, **kwargs):
         from rest_framework.exceptions import PermissionDenied
+        instance = self.get_object()
+        if 'status' in request.data:
+            enforce_restricted_status_permission(
+                request.user,
+                request.data.get('status'),
+                current_status=instance.status,
+            )
         if request.user.role not in [Role.ADMIN, Role.TEAM_LEAD, Role.SUB_LEAD] and not request.user.is_superuser:
-            instance = self.get_object()
             if instance.status != 'New':
                 # Check if non-status fields are being modified
                 for field in ['candidate_name', 'candidate_email', 'candidate_phone', 'technology', 'position', 'client_name', 'experience', 'remarks']:
@@ -2344,10 +2359,24 @@ class CareerPortalApplicantViewSet(viewsets.ModelViewSet):
             )
         return qs
 
+    def create(self, request, *args, **kwargs):
+        if 'status' in request.data:
+            enforce_restricted_status_permission(
+                request.user,
+                request.data.get('status'),
+                current_status=None,
+            )
+        return super().create(request, *args, **kwargs)
+
     def partial_update(self, request, *args, **kwargs):
         instance = self.get_object()
         status_val = request.data.get('status')
         if status_val:
+            enforce_restricted_status_permission(
+                request.user,
+                status_val,
+                current_status=instance.status,
+            )
             instance.status = status_val
             user_display = getattr(request.user, 'full_name', None) or getattr(request.user, 'email', None) or 'System'
             instance.modified_by = user_display
@@ -2358,6 +2387,11 @@ class CareerPortalApplicantViewSet(viewsets.ModelViewSet):
         instance = self.get_object()
         status_val = request.data.get('status')
         if status_val:
+            enforce_restricted_status_permission(
+                request.user,
+                status_val,
+                current_status=instance.status,
+            )
             instance.status = status_val
             user_display = getattr(request.user, 'full_name', None) or getattr(request.user, 'email', None) or 'System'
             instance.modified_by = user_display
@@ -2377,6 +2411,11 @@ class CareerPortalApplicantViewSet(viewsets.ModelViewSet):
         new_status = request.data.get('status')
         if not new_status:
             return Response({'error': 'Status is required'}, status=status.HTTP_400_BAD_REQUEST)
+        enforce_restricted_status_permission(
+            request.user,
+            new_status,
+            current_status=applicant.status,
+        )
         applicant.status = new_status
         user_display = getattr(request.user, 'full_name', None) or getattr(request.user, 'email', None) or 'System'
         applicant.modified_by = user_display

@@ -172,12 +172,56 @@ def get_latest_status_transition_timestamps(app_status_map):
     return latest_transitions
 
 
+ALLOWED_REMINDER_LEAD_ROLES = ('TEAM_LEAD', 'SUB_LEAD')
+
+
+def _is_eligible_reminder_lead(lead):
+    """Return True only when lead is an active TEAM_LEAD or SUB_LEAD with a non-blank email."""
+    if lead is None or not getattr(lead, 'is_active', False):
+        return False
+    email = (getattr(lead, 'email', '') or '').strip()
+    if not email:
+        return False
+    return getattr(lead, 'role', None) in ALLOWED_REMINDER_LEAD_ROLES
+
+
+def audit_reminder_recipients():
+    """
+    Read-only audit of configured Team -> lead mappings for the daily reminder.
+    Returns counts and normalized recipient emails mapped to team names only.
+    """
+    from teams.models import Team
+
+    valid_association_count = 0
+    invalid_team_count = 0
+    recipients = defaultdict(list)
+
+    for team in Team.objects.select_related('team_lead').order_by('name', 'id'):
+        lead = team.team_lead
+        if _is_eligible_reminder_lead(lead):
+            valid_association_count += 1
+            recipients[lead.email.strip().lower()].append(team.name)
+        else:
+            invalid_team_count += 1
+
+    sorted_recipients = {
+        email: recipients[email]
+        for email in sorted(recipients)
+    }
+    return {
+        'valid_association_count': valid_association_count,
+        'distinct_recipient_count': len(sorted_recipients),
+        'invalid_team_count': invalid_team_count,
+        'recipients': sorted_recipients,
+    }
+
+
 def build_team_lead_submitted_reminder_summaries(reference_time=None):
     """
     Compute per-lead non-zero (team, status) summary rows for internal ATS
-    applications currently in any ApplicationStatus whose latest recorded
-    transition into that current status occurred on one of the previous three
-    completed Mon-Fri working days in IST.
+    applications currently in any of the covered ApplicationStatus values whose
+    latest recorded transition into that current status occurred on one of the
+    previous three completed Mon-Fri working days in IST.
     """
     from applications.models import Application, ApplicationStatus
     from teams.models import Team
@@ -185,14 +229,21 @@ def build_team_lead_submitted_reminder_summaries(reference_time=None):
     working_days = get_previous_three_working_days_ist(reference_time=reference_time)
     working_days_set = set(working_days)
     date_range_label = format_ist_working_day_range(working_days)
+    # Cover all canonical ApplicationStatus values in consistent display order,
+    # including the eight screening and L1/L2 statuses.
     status_order = list(ApplicationStatus.values)
 
     teams = list(
         Team.objects.select_related('team_lead')
-        .filter(team_lead__isnull=False, team_lead__is_active=True)
+        .filter(
+            team_lead__isnull=False,
+            team_lead__is_active=True,
+            team_lead__role__in=ALLOWED_REMINDER_LEAD_ROLES,
+        )
         .exclude(team_lead__email='')
-        .order_by('team_lead__email', 'name', 'id')
+        .order_by('name', 'id')
     )
+    teams = [team for team in teams if _is_eligible_reminder_lead(team.team_lead)]
     if not teams:
         return []
 
@@ -232,6 +283,10 @@ def build_team_lead_submitted_reminder_summaries(reference_time=None):
 
     leads_by_key = {}
     for team in teams:
+        lead = team.team_lead
+        if not _is_eligible_reminder_lead(lead):
+            continue
+
         team_status_rows = []
         for app_status in status_order:
             count = len(team_status_app_ids.get((team.id, app_status), ()))
@@ -240,16 +295,17 @@ def build_team_lead_submitted_reminder_summaries(reference_time=None):
         if not team_status_rows:
             continue
 
-        lead_key = team.team_lead.email.strip().lower()
+        lead_key = lead.email.strip().lower()
         if lead_key not in leads_by_key:
             leads_by_key[lead_key] = {
-                'lead_email': team.team_lead.email.strip(),
+                'lead': lead,
+                'lead_email': lead_key,
                 'date_range': date_range_label,
                 'rows': [],
             }
         leads_by_key[lead_key]['rows'].extend(team_status_rows)
 
-    return list(leads_by_key.values())
+    return [leads_by_key[key] for key in sorted(leads_by_key)]
 
 
 def format_team_lead_submitted_reminder_email(status_rows, date_range):
@@ -333,6 +389,19 @@ def send_team_lead_submitted_reminder_task(reference_time=None):
     rows_reported = 0
 
     for summary in summaries:
+        lead = summary.get('lead')
+        recipient_email = (summary.get('lead_email') or '').strip().lower()
+        if lead is None and recipient_email:
+            from users.models import User
+
+            lead = User.objects.filter(email__iexact=recipient_email).first()
+        if not _is_eligible_reminder_lead(lead):
+            logger.warning(
+                f"[TEAM-LEAD-REMINDER] Skipping ineligible recipient: {recipient_email or '<blank>'}"
+            )
+            continue
+
+        recipient_email = lead.email.strip().lower()
         rows = summary['rows']
         subject, text_body, html_body = format_team_lead_submitted_reminder_email(
             rows,
@@ -343,7 +412,7 @@ def send_team_lead_submitted_reminder_task(reference_time=None):
                 subject,
                 text_body,
                 settings.DEFAULT_FROM_EMAIL,
-                [summary['lead_email']],
+                [recipient_email],
                 fail_silently=False,
                 html_message=html_body,
             )
@@ -353,11 +422,11 @@ def send_team_lead_submitted_reminder_task(reference_time=None):
                 rows_reported += len(rows)
             else:
                 emails_failed += 1
-                logger.warning(f"[TEAM-LEAD-REMINDER] Email returned 0 sent for {summary['lead_email']}")
+                logger.warning(f"[TEAM-LEAD-REMINDER] Email returned 0 sent for {recipient_email}")
         except Exception as exc:
             emails_failed += 1
             logger.warning(
-                f"[TEAM-LEAD-REMINDER] Failed to send reminder to {summary['lead_email']}: {exc.__class__.__name__}"
+                f"[TEAM-LEAD-REMINDER] Failed to send reminder to {recipient_email}: {exc.__class__.__name__}"
             )
 
     logger.info(

@@ -41,7 +41,7 @@ import { changeApplicationStatus, addApplicationNote, deleteApplication, updateA
 import { api, API_TIMEOUTS } from '../services/api';
 import { DashboardCalendar, todayStr } from './dashboards/DashboardCalendar';
 import { Application, ApplicationStatus } from '../types';
-import { getVisibleApplicantStatuses } from '../utils/statusVisibility';
+import { getApplicantsChangeStatusOptions, getApplicantsPageStatusLabel } from '../utils/statusVisibility';
 
 export const Applications: React.FC = () => {
   const navigate = useNavigate();
@@ -394,8 +394,15 @@ export const Applications: React.FC = () => {
   const paginatedCandidates = uniqueCandidates;
 
 
+  const changeStatusOptions = getApplicantsChangeStatusOptions(statusUpdateApp?.status, activeRole);
+  const isSelectableStatus = changeStatusOptions.includes(statusUpdateValue);
+
   const handleUpdateStatusSubmit = async () => {
     if (!statusUpdateApp) return;
+    if (!isSelectableStatus) {
+      alert("Please select an authorized status.");
+      return;
+    }
     if (statusUpdateValue === 'Offer Sent' || statusUpdateValue === 'Placed') {
       if (!payRateInput.trim() || !offerValueInput.trim() || !profitAmountInput.trim() || !dateOfJoinInput.trim()) {
         alert("Please fill in all required financial details (Pay Rate, Offer Value, Profit Amount, Date of Join).");
@@ -458,8 +465,8 @@ export const Applications: React.FC = () => {
       }));
 
       setStatusUpdateApp(null);
-    } catch (err) {
-      alert("Failed to update status.");
+    } catch (err: any) {
+      alert(err?.response?.data?.detail || "Failed to update status.");
     }
   };
 
@@ -571,7 +578,7 @@ export const Applications: React.FC = () => {
               >
                 <MenuItem value="ALL">All Statuses</MenuItem>
                 <MenuItem value="New">New / Unassigned</MenuItem>
-                <MenuItem value="Submitted">Submitted</MenuItem>
+                <MenuItem value="Submitted">Submitted to Client</MenuItem>
                 <MenuItem value="Placed">Onboarded</MenuItem>
                 <MenuItem value="Under Review">Under Review</MenuItem>
                 <MenuItem value="Interview Scheduled">Interview Scheduled</MenuItem>
@@ -579,7 +586,7 @@ export const Applications: React.FC = () => {
                 <MenuItem value="Offer Sent">Offer Sent</MenuItem>
                 <MenuItem value="Offer Accepted">Offer Accepted</MenuItem>
                 <MenuItem value="Offer Rejected">Offer Rejected</MenuItem>
-                <MenuItem value="Selected">Selected</MenuItem>
+                <MenuItem value="Selected">Final Select</MenuItem>
                 <MenuItem value="Rejected">Rejected</MenuItem>
                 <MenuItem value="On Hold">On Hold</MenuItem>
                 <MenuItem value="Closed">Closed</MenuItem>
@@ -789,7 +796,7 @@ export const Applications: React.FC = () => {
                                   setDateOfJoinInput(getRemarkField(app.remarks, 'Date of Join') !== 'N/A' ? getRemarkField(app.remarks, 'Date of Join') : '');
                                 }}
                               >
-                                {app.status}
+                                {getApplicantsPageStatusLabel(app.status)}
                               </Typography>
                             </td>
                             <td style={{ padding: activeRole === 'CEO' ? '2px 4px' : '4px 8px', whiteSpace: 'nowrap' }}>
@@ -935,7 +942,7 @@ export const Applications: React.FC = () => {
                                   </TableCell>
                                   <TableCell sx={{ fontSize: '0.7rem', py: 1, fontWeight: 700 }}>{sub.position}</TableCell>
                                   <TableCell sx={{ fontSize: '0.7rem', py: 1 }}>{sub.recruiter || sub.assigned_employee?.full_name || 'System'}</TableCell>
-                                  <TableCell sx={{ fontSize: '0.7rem', py: 1, fontWeight: 750, color: 'primary.main' }}>{sub.status}</TableCell>
+                                  <TableCell sx={{ fontSize: '0.7rem', py: 1, fontWeight: 750, color: 'primary.main' }}>{getApplicantsPageStatusLabel(sub.status)}</TableCell>
                                   <TableCell sx={{ fontSize: '0.7rem', py: 1 }}>{sub.client_name}</TableCell>
                                 </TableRow>
                               ))}
@@ -1061,7 +1068,7 @@ export const Applications: React.FC = () => {
             <Typography variant="h6" sx={{ fontWeight: 800 }}>Update Status</Typography>
           </Box>
           <Chip
-            label={statusUpdateApp?.status || 'Unknown'}
+            label={statusUpdateApp?.status ? getApplicantsPageStatusLabel(statusUpdateApp.status) : 'Unknown'}
             color="primary"
             variant="outlined"
             size="small"
@@ -1083,12 +1090,18 @@ export const Applications: React.FC = () => {
               </Typography>
               <FormControl fullWidth size="small" sx={{ mb: 3 }}>
                 <Select
-                  value={statusUpdateValue}
+                  value={isSelectableStatus ? statusUpdateValue : ''}
+                  displayEmpty
+                  renderValue={(selected) =>
+                    selected
+                      ? getApplicantsPageStatusLabel(selected as string)
+                      : (statusUpdateApp?.status ? getApplicantsPageStatusLabel(statusUpdateApp.status) : 'Select status')
+                  }
                   onChange={(e) => setStatusUpdateValue(e.target.value as ApplicationStatus)}
                   sx={{ borderRadius: '8px' }}
                 >
-                  {getVisibleApplicantStatuses(statusUpdateApp?.status).map((st) => (
-                    <MenuItem key={st} value={st}>{st}</MenuItem>
+                  {changeStatusOptions.map((st) => (
+                    <MenuItem key={st} value={st}>{getApplicantsPageStatusLabel(st)}</MenuItem>
                   ))}
                 </Select>
               </FormControl>
@@ -1183,11 +1196,12 @@ export const Applications: React.FC = () => {
             color="primary"
             variant="contained"
             disabled={
-              (statusUpdateValue === 'Offer Sent' || statusUpdateValue === 'Placed') &&
-              (!payRateInput.trim() ||
-                !offerValueInput.trim() ||
-                !profitAmountInput.trim() ||
-                !dateOfJoinInput.trim())
+              !isSelectableStatus ||
+              ((statusUpdateValue === 'Offer Sent' || statusUpdateValue === 'Placed') &&
+                (!payRateInput.trim() ||
+                  !offerValueInput.trim() ||
+                  !profitAmountInput.trim() ||
+                  !dateOfJoinInput.trim()))
             }
             startIcon={<Check size={16} />}
             sx={{ borderRadius: '8px', fontWeight: 700, px: 3 }}

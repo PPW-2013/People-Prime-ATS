@@ -65,7 +65,15 @@ export type ApplicationStatus =
   | 'Selected'
   | 'Rejected'
   | 'On Hold'
-  | 'Closed';
+  | 'Closed'
+  | 'Screen reject'
+  | 'Candidate drop'
+  | 'L1 scheduled'
+  | 'L1 selected'
+  | 'L1 rejected'
+  | 'L2 scheduled'
+  | 'L2 selected'
+  | 'L2 rejected';
 
 export interface Application {
   id: string;

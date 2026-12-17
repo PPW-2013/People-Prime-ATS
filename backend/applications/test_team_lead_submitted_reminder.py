@@ -15,6 +15,7 @@ from applications.models import (
 )
 from applications.tasks import (
     IST,
+    audit_reminder_recipients,
     format_ist_working_day_range,
     format_team_lead_submitted_reminder_email,
     get_previous_three_working_days_ist,
@@ -796,3 +797,521 @@ class TeamLeadSubmittedReminderTests(TestCase):
         self.assertNotIn(self.team_alpha.name, lead2_html)
         self.assertNotIn(self.team_beta.name, lead2_html)
         self.assertNotIn(self.team_gamma.name, lead2_html)
+
+    def test_includes_all_eight_screening_and_l1_l2_statuses_in_html_and_plain_text(self):
+        new_statuses = [
+            ApplicationStatus.SCREEN_REJECT,
+            ApplicationStatus.CANDIDATE_DROP,
+            ApplicationStatus.L1_SCHEDULED,
+            ApplicationStatus.L1_SELECTED,
+            ApplicationStatus.L1_REJECTED,
+            ApplicationStatus.L2_SCHEDULED,
+            ApplicationStatus.L2_SELECTED,
+            ApplicationStatus.L2_REJECTED,
+        ]
+        for idx, st in enumerate(new_statuses):
+            self._create_app(
+                candidate_name=f'Stage {idx}',
+                assigned_employee=self.member_alpha,
+                status=st,
+                submitted_at_list=[ist_dt(2026, 12, 11, 10, 0, 0)],
+                extra_notes=[(f'Status updated to {st}.', ist_dt(2026, 12, 14, 15, 0, 0))],
+            )
+
+        sub_lead = User.objects.create_user(
+            email='stage.sublead@example.test',
+            password='password123',
+            full_name='Stage Sub Lead',
+            role=Role.SUB_LEAD,
+            is_active=True,
+        )
+        sub_team = Team.objects.create(name='Stage Sub Squad', team_lead=sub_lead)
+        sub_member = User.objects.create_user(
+            email='stage.submember@example.test',
+            password='password123',
+            full_name='Stage Sub Member',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        sub_member.teams.add(sub_team)
+        self._create_app(
+            candidate_name='Sub Lead L2 App',
+            assigned_employee=sub_member,
+            status=ApplicationStatus.L2_SELECTED,
+            submitted_at_list=[ist_dt(2026, 12, 14, 10, 0, 0)],
+            extra_notes=[('Status updated to L2 selected.', ist_dt(2026, 12, 15, 16, 0, 0))],
+        )
+
+        result = send_team_lead_submitted_reminder_task(reference_time=self.ref_time)
+        self.assertEqual(result['emails_sent'], 2)
+        self.assertEqual(len(mail.outbox), 2)
+
+        by_recipient = {msg.to[0]: msg for msg in mail.outbox}
+        self.assertEqual(set(by_recipient.keys()), {'lead1@example.test', 'stage.sublead@example.test'})
+
+        lead1_msg = by_recipient['lead1@example.test']
+        lead1_html, lead1_mime = lead1_msg.alternatives[0]
+        self.assertEqual(lead1_mime, 'text/html')
+        lead1_tbody = lead1_html.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
+        self.assertEqual(lead1_tbody.count('<tr '), len(new_statuses))
+        for st in new_statuses:
+            self.assertIn(
+                f'Team Name: Alpha Squad\nApplicant Status: {st}\nNumber of Applicants: 1\nDate Range: 11\u201315 Dec 2026',
+                lead1_msg.body,
+            )
+            self.assertIn(f'>{st}</td>', lead1_tbody)
+
+        last_pos = -1
+        for st in new_statuses:
+            pos = lead1_tbody.index(f'>{st}</td>')
+            self.assertGreater(pos, last_pos)
+            last_pos = pos
+        self.assertNotIn('Stage Sub Squad', lead1_msg.body)
+        self.assertNotIn('Stage Sub Squad', lead1_html)
+
+        sub_msg = by_recipient['stage.sublead@example.test']
+        sub_html = sub_msg.alternatives[0][0]
+        self.assertIn(
+            'Team Name: Stage Sub Squad\nApplicant Status: L2 selected\nNumber of Applicants: 1\nDate Range: 11\u201315 Dec 2026',
+            sub_msg.body,
+        )
+        self.assertIn('>L2 selected</td>', sub_html)
+        self.assertIn('<strong style="font-weight: 700;">1</strong>', sub_html)
+        self.assertNotIn('Alpha Squad', sub_msg.body)
+
+    def test_screening_and_l1_l2_current_status_boundaries_and_recipient_isolation(self):
+        # Moved from L1 scheduled (Dec 14) to L1 selected (Dec 15) -> counts ONLY under L1 selected
+        self._create_app(
+            candidate_name='L1 Progressed',
+            assigned_employee=self.member_alpha,
+            status=ApplicationStatus.L1_SELECTED,
+            submitted_at_list=[ist_dt(2026, 12, 11, 10, 0, 0)],
+            extra_notes=[
+                ('Status updated to L1 scheduled.', ist_dt(2026, 12, 14, 11, 0, 0)),
+                ('Status updated to L1 selected.', ist_dt(2026, 12, 15, 14, 0, 0)),
+            ],
+        )
+        # Re-entered L2 scheduled within window after earlier Dec 10 attempt -> counts once under L2 scheduled
+        self._create_app(
+            candidate_name='L2 Rescheduled',
+            assigned_employee=self.member_shared,
+            status=ApplicationStatus.L2_SCHEDULED,
+            submitted_at_list=[],
+            extra_notes=[
+                ('Status updated to L2 scheduled.', ist_dt(2026, 12, 10, 12, 0, 0)),
+                ('Status updated to On Hold.', ist_dt(2026, 12, 11, 12, 0, 0)),
+                ('Status updated to L2 scheduled.', ist_dt(2026, 12, 15, 17, 0, 0)),
+                ('Status updated to L2 scheduled.\nComment: Confirmed slot', ist_dt(2026, 12, 15, 18, 0, 0)),
+            ],
+        )
+        # Excluded: weekend transition (Sat Dec 12), today transition (Dec 16), pre-window transition (Dec 10)
+        self._create_app(
+            candidate_name='Weekend Screen Reject',
+            assigned_employee=self.member_alpha,
+            status=ApplicationStatus.SCREEN_REJECT,
+            submitted_at_list=[],
+            extra_notes=[('Status updated to Screen reject.', ist_dt(2026, 12, 12, 15, 0, 0))],
+        )
+        self._create_app(
+            candidate_name='Today Candidate Drop',
+            assigned_employee=self.member_alpha,
+            status=ApplicationStatus.CANDIDATE_DROP,
+            submitted_at_list=[],
+            extra_notes=[('Status updated to Candidate drop.', ist_dt(2026, 12, 16, 9, 0, 0))],
+        )
+        self._create_app(
+            candidate_name='Old L1 Rejected',
+            assigned_employee=self.member_alpha,
+            status=ApplicationStatus.L1_REJECTED,
+            submitted_at_list=[],
+            extra_notes=[('Status updated to L1 rejected.', ist_dt(2026, 12, 10, 23, 0, 0))],
+        )
+
+        # Ineligible CEO team and separate Sub Lead team for isolation check
+        ceo_user = User.objects.create_user(
+            email='stage.ceo@example.test',
+            password='password123',
+            full_name='Stage CEO',
+            role=Role.CEO,
+            is_active=True,
+        )
+        ceo_team = Team.objects.create(name='Stage CEO Team', team_lead=ceo_user)
+        sub_lead = User.objects.create_user(
+            email='stage.sub.iso@example.test',
+            password='password123',
+            full_name='Stage Sub Iso',
+            role=Role.SUB_LEAD,
+            is_active=True,
+        )
+        sub_team = Team.objects.create(name='Stage Sub Iso Team', team_lead=sub_lead)
+        shared_emp = User.objects.create_user(
+            email='stage.shared@example.test',
+            password='password123',
+            full_name='Stage Shared',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        shared_emp.teams.add(sub_team, ceo_team)
+        self._create_app(
+            candidate_name='Shared Sub Only',
+            assigned_employee=shared_emp,
+            status=ApplicationStatus.L2_REJECTED,
+            submitted_at_list=[],
+            extra_notes=[('Status updated to L2 rejected.', ist_dt(2026, 12, 11, 9, 30, 0))],
+        )
+
+        result = send_team_lead_submitted_reminder_task(reference_time=self.ref_time)
+        self.assertEqual(result['emails_sent'], 2)
+        self.assertEqual(len(mail.outbox), 2)
+
+        by_recipient = {msg.to[0]: msg for msg in mail.outbox}
+        self.assertEqual(set(by_recipient.keys()), {'lead1@example.test', 'stage.sub.iso@example.test'})
+
+        lead1_msg = by_recipient['lead1@example.test']
+        lead1_html = lead1_msg.alternatives[0][0]
+        # Alpha gets L1 selected (1) and L2 scheduled (1); Beta gets L2 scheduled (1); zero-count excluded
+        self.assertIn(
+            'Team Name: Alpha Squad\nApplicant Status: L1 selected\nNumber of Applicants: 1\nDate Range: 11\u201315 Dec 2026',
+            lead1_msg.body,
+        )
+        self.assertIn(
+            'Team Name: Alpha Squad\nApplicant Status: L2 scheduled\nNumber of Applicants: 1\nDate Range: 11\u201315 Dec 2026',
+            lead1_msg.body,
+        )
+        self.assertIn(
+            'Team Name: Beta Squad\nApplicant Status: L2 scheduled\nNumber of Applicants: 1\nDate Range: 11\u201315 Dec 2026',
+            lead1_msg.body,
+        )
+        self.assertNotIn('Applicant Status: L1 scheduled', lead1_msg.body)
+        self.assertNotIn('Applicant Status: Screen reject', lead1_msg.body)
+        self.assertNotIn('Applicant Status: Candidate drop', lead1_msg.body)
+        self.assertNotIn('Applicant Status: L1 rejected', lead1_msg.body)
+        self.assertNotIn('Applicant Status: L2 rejected', lead1_msg.body)
+        self.assertEqual(lead1_html.split('<tbody>', 1)[1].split('</tbody>', 1)[0].count('<tr '), 3)
+
+        sub_msg = by_recipient['stage.sub.iso@example.test']
+        self.assertIn(
+            'Team Name: Stage Sub Iso Team\nApplicant Status: L2 rejected\nNumber of Applicants: 1\nDate Range: 11\u201315 Dec 2026',
+            sub_msg.body,
+        )
+        self.assertNotIn('Alpha Squad', sub_msg.body)
+        self.assertNotIn('Stage CEO Team', sub_msg.body)
+
+    def test_sends_to_team_lead_and_sub_lead_only_and_excludes_other_roles_inactive_and_blank_email(self):
+        sub_lead = User.objects.create_user(
+            email='sublead@example.test',
+            password='password123',
+            full_name='Sub Lead',
+            role=Role.SUB_LEAD,
+            is_active=True,
+        )
+        ceo_lead = User.objects.create_user(
+            email='ceo@example.test',
+            password='password123',
+            full_name='CEO Lead',
+            role=Role.CEO,
+            is_active=True,
+        )
+        senior_mgr_lead = User.objects.create_user(
+            email='sm@example.test',
+            password='password123',
+            full_name='Senior Manager Lead',
+            role=Role.SENIOR_MANAGER,
+            is_active=True,
+        )
+        inactive_lead = User.objects.create_user(
+            email='inactive.role.check@example.test',
+            password='password123',
+            full_name='Inactive Role Lead',
+            role=Role.TEAM_LEAD,
+            is_active=False,
+        )
+        blank_email_lead = User.objects.create_user(
+            email='   ',
+            password='password123',
+            full_name='Blank Email Lead',
+            role=Role.TEAM_LEAD,
+            is_active=True,
+        )
+
+        sub_team = Team.objects.create(name='Sub Lead Squad', team_lead=sub_lead)
+        ceo_team = Team.objects.create(name='CEO Squad', team_lead=ceo_lead)
+        sm_team = Team.objects.create(name='SM Squad', team_lead=senior_mgr_lead)
+        inactive_team = Team.objects.create(name='Inactive Squad', team_lead=inactive_lead)
+        blank_team = Team.objects.create(name='Blank Email Squad', team_lead=blank_email_lead)
+        unowned_team = Team.objects.create(name='No Lead Squad', team_lead=None)
+
+        sub_member = User.objects.create_user(
+            email='sub.member@example.test',
+            password='password123',
+            full_name='Sub Member',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        sub_member.teams.add(sub_team)
+
+        ceo_member = User.objects.create_user(
+            email='ceo.member@example.test',
+            password='password123',
+            full_name='CEO Member',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        ceo_member.teams.add(ceo_team)
+
+        sm_member = User.objects.create_user(
+            email='sm.member@example.test',
+            password='password123',
+            full_name='SM Member',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        sm_member.teams.add(sm_team)
+
+        inactive_member = User.objects.create_user(
+            email='inactive.member@example.test',
+            password='password123',
+            full_name='Inactive Member',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        inactive_member.teams.add(inactive_team)
+
+        blank_member = User.objects.create_user(
+            email='blank.member@example.test',
+            password='password123',
+            full_name='Blank Member',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        blank_member.teams.add(blank_team)
+
+        unowned_member = User.objects.create_user(
+            email='unowned.member@example.test',
+            password='password123',
+            full_name='Unowned Member',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        unowned_member.teams.add(unowned_team)
+
+        # Shared associate on valid Team Alpha and invalid CEO Squad must only count toward Team Alpha.
+        shared_valid_invalid = User.objects.create_user(
+            email='shared.alpha.ceo@example.test',
+            password='password123',
+            full_name='Shared Alpha CEO',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        shared_valid_invalid.teams.add(self.team_alpha, ceo_team)
+
+        self._create_app(
+            candidate_name='Valid Alpha',
+            assigned_employee=shared_valid_invalid,
+            status=ApplicationStatus.SUBMITTED,
+            submitted_at_list=[ist_dt(2026, 12, 11, 10, 0, 0)],
+        )
+        self._create_app(
+            candidate_name='Valid Sub Submitted',
+            assigned_employee=sub_member,
+            status=ApplicationStatus.SUBMITTED,
+            submitted_at_list=[ist_dt(2026, 12, 14, 10, 0, 0)],
+        )
+        self._create_app(
+            candidate_name='Valid Sub Selected',
+            assigned_employee=sub_member,
+            status=ApplicationStatus.SELECTED,
+            submitted_at_list=[ist_dt(2026, 12, 14, 9, 0, 0)],
+            extra_notes=[('Status updated to Selected.', ist_dt(2026, 12, 15, 11, 0, 0))],
+        )
+        for name, emp in [
+            ('CEO App', ceo_member),
+            ('SM App', sm_member),
+            ('Inactive App', inactive_member),
+            ('Blank App', blank_member),
+            ('Unowned App', unowned_member),
+        ]:
+            self._create_app(
+                candidate_name=name,
+                assigned_employee=emp,
+                status=ApplicationStatus.SUBMITTED,
+                submitted_at_list=[ist_dt(2026, 12, 15, 10, 0, 0)],
+            )
+
+        result = send_team_lead_submitted_reminder_task(reference_time=self.ref_time)
+        self.assertEqual(result['emails_sent'], 2)
+        self.assertEqual(len(mail.outbox), 2)
+
+        by_recipient = {msg.to[0]: msg for msg in mail.outbox}
+        self.assertEqual(set(by_recipient.keys()), {'lead1@example.test', 'sublead@example.test'})
+
+        alpha_msg = by_recipient['lead1@example.test']
+        self.assertIn('Team Name: Alpha Squad', alpha_msg.body)
+        self.assertIn('Applicant Status: Submitted', alpha_msg.body)
+        self.assertIn('Number of Applicants: 1', alpha_msg.body)
+        self.assertNotIn('CEO Squad', alpha_msg.body)
+
+        sub_msg = by_recipient['sublead@example.test']
+        sub_html = sub_msg.alternatives[0][0]
+        self.assertIn('Team Name: Sub Lead Squad', sub_msg.body)
+        self.assertIn('Applicant Status: Submitted', sub_msg.body)
+        self.assertIn('Applicant Status: Selected', sub_msg.body)
+        self.assertIn('>Sub Lead Squad</td>', sub_html)
+        self.assertIn('>Submitted</td>', sub_html)
+        self.assertIn('>Selected</td>', sub_html)
+        self.assertIn('<strong style="font-weight: 700;">1</strong>', sub_html)
+
+    def test_single_recipient_managing_multiple_valid_teams_combines_rows_with_normalized_email(self):
+        multi_sub = User.objects.create_user(
+            email=' Multi.SubLead@EXAMPLE.test ',
+            password='password123',
+            full_name='Multi Sub Lead',
+            role=Role.SUB_LEAD,
+            is_active=True,
+        )
+        team_z = Team.objects.create(name='Zebra Valid', team_lead=multi_sub)
+        team_a = Team.objects.create(name='Alpha Valid', team_lead=multi_sub)
+        member_z = User.objects.create_user(
+            email='mz@example.test',
+            password='password123',
+            full_name='Member Z',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        member_z.teams.add(team_z)
+        member_a = User.objects.create_user(
+            email='ma@example.test',
+            password='password123',
+            full_name='Member A',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        member_a.teams.add(team_a)
+
+        self._create_app(
+            candidate_name='App A',
+            assigned_employee=member_a,
+            status=ApplicationStatus.SUBMITTED,
+            submitted_at_list=[ist_dt(2026, 12, 11, 10, 0, 0)],
+        )
+        self._create_app(
+            candidate_name='App Z1',
+            assigned_employee=member_z,
+            status=ApplicationStatus.INTERVIEW_SCHEDULED,
+            submitted_at_list=[ist_dt(2026, 12, 11, 10, 0, 0)],
+            extra_notes=[('Status updated to Interview Scheduled.', ist_dt(2026, 12, 15, 11, 0, 0))],
+        )
+        self._create_app(
+            candidate_name='App Z2',
+            assigned_employee=member_z,
+            status=ApplicationStatus.INTERVIEW_SCHEDULED,
+            submitted_at_list=[ist_dt(2026, 12, 11, 10, 0, 0)],
+            extra_notes=[('Status updated to Interview Scheduled.', ist_dt(2026, 12, 15, 12, 0, 0))],
+        )
+
+        result = send_team_lead_submitted_reminder_task(reference_time=self.ref_time)
+        self.assertEqual(result['emails_sent'], 1)
+        self.assertEqual(result['teams_reported'], 2)
+        self.assertEqual(len(mail.outbox), 1)
+        msg = mail.outbox[0]
+        self.assertEqual(msg.to, ['multi.sublead@example.test'])
+        self.assertEqual(msg.subject, 'Daily Reminder: Applicant Status Summary - People Prime ATS')
+        self.assertLess(msg.body.index('Alpha Valid'), msg.body.index('Zebra Valid'))
+        html_body = msg.alternatives[0][0]
+        self.assertLess(html_body.index('Alpha Valid'), html_body.index('Zebra Valid'))
+        self.assertIn('<strong style="font-weight: 700;">2</strong>', html_body)
+
+    def test_send_task_enforces_eligibility_before_send_mail(self):
+        ceo_lead = User.objects.create_user(
+            email='ceo.guard@example.test',
+            password='password123',
+            full_name='CEO Guard',
+            role=Role.CEO,
+            is_active=True,
+        )
+        inactive_lead = User.objects.create_user(
+            email='inactive.guard@example.test',
+            password='password123',
+            full_name='Inactive Guard',
+            role=Role.TEAM_LEAD,
+            is_active=False,
+        )
+        sub_lead = User.objects.create_user(
+            email='sub.guard@example.test',
+            password='password123',
+            full_name='Sub Guard',
+            role=Role.SUB_LEAD,
+            is_active=True,
+        )
+
+        forged_summaries = [
+            {
+                'lead': ceo_lead,
+                'lead_email': ceo_lead.email,
+                'date_range': '11\u201315 Dec 2026',
+                'rows': [('CEO Squad', 'Submitted', 3)],
+            },
+            {
+                'lead': inactive_lead,
+                'lead_email': inactive_lead.email,
+                'date_range': '11\u201315 Dec 2026',
+                'rows': [('Inactive Squad', 'Submitted', 2)],
+            },
+            {
+                'lead': sub_lead,
+                'lead_email': sub_lead.email,
+                'date_range': '11\u201315 Dec 2026',
+                'rows': [('Sub Guard Squad', 'Submitted', 1)],
+            },
+        ]
+
+        with patch(
+            'applications.tasks.build_team_lead_submitted_reminder_summaries',
+            return_value=forged_summaries,
+        ):
+            result = send_team_lead_submitted_reminder_task(reference_time=self.ref_time)
+
+        self.assertEqual(result['emails_sent'], 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['sub.guard@example.test'])
+
+    def test_audit_reminder_recipients_reports_counts_and_normalized_mappings(self):
+        sub_lead = User.objects.create_user(
+            email=' Audit.Sub@EXAMPLE.test ',
+            password='password123',
+            full_name='Audit Sub',
+            role=Role.SUB_LEAD,
+            is_active=True,
+        )
+        ceo_lead = User.objects.create_user(
+            email='audit.ceo@example.test',
+            password='password123',
+            full_name='Audit CEO',
+            role=Role.CEO,
+            is_active=True,
+        )
+        inactive_lead = User.objects.create_user(
+            email='audit.inactive@example.test',
+            password='password123',
+            full_name='Audit Inactive',
+            role=Role.TEAM_LEAD,
+            is_active=False,
+        )
+        Team.objects.create(name='Audit Sub Team', team_lead=sub_lead)
+        Team.objects.create(name='Audit CEO Team', team_lead=ceo_lead)
+        Team.objects.create(name='Audit Inactive Team', team_lead=inactive_lead)
+        Team.objects.create(name='Audit None Team', team_lead=None)
+
+        audit = audit_reminder_recipients()
+        # Base fixture creates Alpha/Beta/Gamma -> lead1, Zero -> lead2, Inactive Lead Squad -> inactive_lead.
+        self.assertEqual(audit['valid_association_count'], 5)
+        self.assertEqual(audit['distinct_recipient_count'], 3)
+        self.assertEqual(audit['invalid_team_count'], 4)
+        self.assertEqual(
+            audit['recipients'],
+            {
+                'audit.sub@example.test': ['Audit Sub Team'],
+                'lead1@example.test': ['Alpha Squad', 'Beta Squad', 'Gamma Squad'],
+                'lead2@example.test': ['Zero Squad'],
+            },
+        )
