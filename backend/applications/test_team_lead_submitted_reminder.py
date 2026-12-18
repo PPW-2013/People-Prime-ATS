@@ -1,5 +1,6 @@
 import datetime
 from decimal import Decimal
+import json
 from unittest.mock import patch
 
 from django.conf import settings
@@ -1315,3 +1316,353 @@ class TeamLeadSubmittedReminderTests(TestCase):
                 'lead2@example.test': ['Zero Squad'],
             },
         )
+        self.assertEqual(audit['valid_additional_mappings'], [])
+        self.assertEqual(audit['skipped_additional_mappings'], [])
+
+    def test_all_ten_additional_recipient_mappings_deliver_summaries_alongside_team_lead(self):
+        ten_specs = [
+            (23, 'Team 23', 'add.23@example.test', Role.TEAM_LEAD),
+            (38, 'Team 38', 'add.38@example.test', Role.TEAM_LEAD),
+            (40, 'Team 40', 'add.40@example.test', Role.SUB_LEAD),
+            (8, 'Team 8', 'add.8@example.test', Role.SUB_LEAD),
+            (9, 'Team 9', 'add.9@example.test', Role.SUB_LEAD),
+            (27, 'Team 27', 'add.27@example.test', Role.SUB_LEAD),
+            (25, 'Team 25', 'add.25@example.test', Role.SUB_LEAD),
+            (41, 'Team 41', 'add.41@example.test', Role.SUB_LEAD),
+            (20, 'Team 20', 'add.20@example.test', Role.TEAM_LEAD),
+            (22, 'Team 22', 'add.22@example.test', Role.TEAM_LEAD),
+        ]
+
+        configured_owner_tl = User.objects.create_user(
+            email='configured.owner23@example.test',
+            password='password123',
+            full_name='Configured Owner 23',
+            role=Role.TEAM_LEAD,
+            is_active=True,
+        )
+        ineligible_sm_owner = User.objects.create_user(
+            email='ineligible.sm38@example.test',
+            password='password123',
+            full_name='Ineligible SM 38',
+            role=Role.SENIOR_MANAGER,
+            is_active=True,
+        )
+
+        config_map = {}
+        for idx, (tid, tname, remail, rrole) in enumerate(ten_specs):
+            add_user = User.objects.create_user(
+                email=remail,
+                password='password123',
+                full_name=f'Additional {tid}',
+                role=rrole,
+                is_active=True,
+            )
+            owner = None
+            if tid == 23:
+                owner = configured_owner_tl
+            elif tid == 38:
+                owner = ineligible_sm_owner
+
+            team_obj = Team(id=tid, name=tname, team_lead=owner)
+            team_obj.save(force_insert=True)
+
+            member = User.objects.create_user(
+                email=f'member.t{tid}@example.test',
+                password='password123',
+                full_name=f'Member {tid}',
+                role=Role.ASSOCIATE_ANALYST,
+                is_active=True,
+            )
+            member.teams.add(team_obj)
+            self._create_app(
+                candidate_name=f'Cand Team {tid}',
+                assigned_employee=member,
+                status=ApplicationStatus.SUBMITTED if idx % 2 == 0 else ApplicationStatus.L1_SELECTED,
+                submitted_at_list=[ist_dt(2026, 12, 14, 10, 0, 0)],
+                extra_notes=(
+                    [('Status updated to L1 selected.', ist_dt(2026, 12, 15, 11, 0, 0))]
+                    if idx % 2 == 1
+                    else None
+                ),
+            )
+            config_map[str(tid)] = [remail]
+
+        with override_settings(TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON=json.dumps(config_map)):
+            result = send_team_lead_submitted_reminder_task(reference_time=self.ref_time)
+
+        # 10 additional recipients + 1 eligible configured Team.team_lead owner (Team 23); SM on Team 38 excluded.
+        self.assertEqual(result['emails_sent'], 11)
+        self.assertEqual(len(mail.outbox), 11)
+        by_recipient = {msg.to[0]: msg for msg in mail.outbox}
+        expected_recipients = {remail for _tid, _tname, remail, _rrole in ten_specs} | {
+            'configured.owner23@example.test'
+        }
+        self.assertEqual(set(by_recipient.keys()), expected_recipients)
+        self.assertNotIn('ineligible.sm38@example.test', by_recipient)
+
+        # Verify Team 23 was delivered identically to both configured lead and additional recipient
+        for recipient in ('configured.owner23@example.test', 'add.23@example.test'):
+            msg = by_recipient[recipient]
+            html_part, mime = msg.alternatives[0]
+            self.assertEqual(mime, 'text/html')
+            self.assertIn('Team Name: Team 23', msg.body)
+            self.assertIn('>Team 23</td>', html_part)
+            self.assertIn('>Submitted</td>', html_part)
+
+        # Verify Team 38 additional recipient still receives Team 38 even with ineligible SM Team.team_lead
+        msg_38 = by_recipient['add.38@example.test']
+        self.assertIn('Team Name: Team 38', msg_38.body)
+        self.assertIn('Applicant Status: L1 selected', msg_38.body)
+        self.assertIn('>Team 38</td>', msg_38.alternatives[0][0])
+
+    def test_additional_recipient_multi_team_combined_and_configured_lead_deduplicated(self):
+        combo_sub = User.objects.create_user(
+            email='combo.sub@example.test',
+            password='password123',
+            full_name='Combo Sub',
+            role=Role.SUB_LEAD,
+            is_active=True,
+        )
+        extra_team = Team.objects.create(name='Extra Multi Squad', team_lead=None)
+        extra_member = User.objects.create_user(
+            email='extra.multi.member@example.test',
+            password='password123',
+            full_name='Extra Multi Member',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        extra_member.teams.add(extra_team)
+
+        # Alpha Squad app inside window; Beta Squad app moved L1 scheduled -> L1 selected; Extra Squad inside window
+        self._create_app(
+            candidate_name='Alpha App',
+            assigned_employee=self.member_alpha,
+            status=ApplicationStatus.SUBMITTED,
+            submitted_at_list=[ist_dt(2026, 12, 11, 10, 0, 0)],
+        )
+        self._create_app(
+            candidate_name='Beta Moved L1',
+            assigned_employee=self.member_beta,
+            status=ApplicationStatus.L1_SELECTED,
+            submitted_at_list=[ist_dt(2026, 12, 11, 10, 0, 0)],
+            extra_notes=[
+                ('Status updated to L1 scheduled.', ist_dt(2026, 12, 14, 11, 0, 0)),
+                ('Status updated to L1 selected.', ist_dt(2026, 12, 15, 14, 0, 0)),
+            ],
+        )
+        self._create_app(
+            candidate_name='Extra Multi App',
+            assigned_employee=extra_member,
+            status=ApplicationStatus.SUBMITTED,
+            submitted_at_list=[ist_dt(2026, 12, 15, 9, 0, 0)],
+        )
+        # Excluded: Today Dec 16 transition must not count anywhere
+        self._create_app(
+            candidate_name='Today Excluded Beta',
+            assigned_employee=self.member_beta,
+            status=ApplicationStatus.SUBMITTED,
+            submitted_at_list=[ist_dt(2026, 12, 16, 9, 0, 0)],
+        )
+
+        config = {
+            # Duplicate self.lead_one alongside Team.team_lead ownership (including duplicate list entry)
+            str(self.team_alpha.id): [' Lead1@example.test ', 'lead1@example.test'],
+            # Both self.lead_one (configured lead) and combo_sub receive Beta Squad
+            str(self.team_beta.id): ['lead1@example.test', 'combo.sub@example.test'],
+            # combo_sub also mapped to Extra Multi Squad -> receives 1 combined email
+            str(extra_team.id): ['combo.sub@example.test'],
+        }
+        with override_settings(TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON=json.dumps(config)):
+            result = send_team_lead_submitted_reminder_task(reference_time=self.ref_time)
+
+        self.assertEqual(result['emails_sent'], 2)
+        self.assertEqual(len(mail.outbox), 2)
+        by_recipient = {msg.to[0]: msg for msg in mail.outbox}
+        self.assertEqual(set(by_recipient.keys()), {'lead1@example.test', 'combo.sub@example.test'})
+
+        lead1_msg = by_recipient['lead1@example.test']
+        lead1_html = lead1_msg.alternatives[0][0]
+        self.assertEqual(lead1_html.split('<tbody>', 1)[1].split('</tbody>', 1)[0].count('<tr '), 2)
+        self.assertIn(
+            'Team Name: Alpha Squad\nApplicant Status: Submitted\nNumber of Applicants: 1\nDate Range: 11\u201315 Dec 2026',
+            lead1_msg.body,
+        )
+        self.assertIn(
+            'Team Name: Beta Squad\nApplicant Status: L1 selected\nNumber of Applicants: 1\nDate Range: 11\u201315 Dec 2026',
+            lead1_msg.body,
+        )
+        self.assertNotIn('Applicant Status: L1 scheduled', lead1_msg.body)
+        self.assertNotIn('Extra Multi Squad', lead1_msg.body)
+
+        combo_msg = by_recipient['combo.sub@example.test']
+        combo_html = combo_msg.alternatives[0][0]
+        self.assertEqual(combo_html.split('<tbody>', 1)[1].split('</tbody>', 1)[0].count('<tr '), 2)
+        self.assertIn('Team Name: Beta Squad', combo_msg.body)
+        self.assertIn('Team Name: Extra Multi Squad', combo_msg.body)
+        self.assertNotIn('Alpha Squad', combo_msg.body)
+        self.assertLess(combo_msg.body.index('Beta Squad'), combo_msg.body.index('Extra Multi Squad'))
+
+    def test_additional_recipients_skip_invalid_users_with_safe_warnings(self):
+        ceo_user = User.objects.create_user(
+            email='ceo.extra@example.test',
+            password='password123',
+            full_name='CEO Extra',
+            role=Role.CEO,
+            is_active=True,
+        )
+        sm_user = User.objects.create_user(
+            email='sm.extra@example.test',
+            password='password123',
+            full_name='SM Extra',
+            role=Role.SENIOR_MANAGER,
+            is_active=True,
+        )
+        valid_sub = User.objects.create_user(
+            email='valid.extra@example.test',
+            password='password123',
+            full_name='Valid Extra',
+            role=Role.SUB_LEAD,
+            is_active=True,
+        )
+        unowned_team = Team.objects.create(name='Extra Only Team', team_lead=None)
+        unowned_member = User.objects.create_user(
+            email='extra.only.member@example.test',
+            password='password123',
+            full_name='Extra Only Member',
+            role=Role.ASSOCIATE_ANALYST,
+            is_active=True,
+        )
+        unowned_member.teams.add(unowned_team)
+        self._create_app(
+            candidate_name='Valid Extra Cand',
+            assigned_employee=unowned_member,
+            status=ApplicationStatus.SUBMITTED,
+            submitted_at_list=[ist_dt(2026, 12, 14, 10, 0, 0)],
+        )
+
+        config = {
+            '999999': [valid_sub.email],
+            str(unowned_team.id): [
+                'missing.extra@example.test',
+                self.inactive_lead.email,
+                '   ',
+                ceo_user.email,
+                sm_user.email,
+                valid_sub.email,
+            ],
+        }
+        with override_settings(TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON=json.dumps(config)):
+            with self.assertLogs('applications.tasks', level='WARNING') as captured_logs:
+                result = send_team_lead_submitted_reminder_task(reference_time=self.ref_time)
+
+        self.assertEqual(result['emails_sent'], 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['valid.extra@example.test'])
+
+        joined_logs = '\n'.join(captured_logs.output)
+        self.assertIn('team_id=999999: reason=team_not_found', joined_logs)
+        self.assertIn(f'team_id={unowned_team.id}: reason=user_not_found', joined_logs)
+        self.assertIn(f'team_id={unowned_team.id}: reason=inactive_user', joined_logs)
+        self.assertIn(f'team_id={unowned_team.id}: reason=blank_email', joined_logs)
+        self.assertIn(f'team_id={unowned_team.id}: reason=ineligible_role', joined_logs)
+        # Ensure warnings do not leak email addresses or candidate names
+        self.assertNotIn('missing.extra@example.test', joined_logs)
+        self.assertNotIn('ceo.extra@example.test', joined_logs)
+        self.assertNotIn('sm.extra@example.test', joined_logs)
+        self.assertNotIn('Valid Extra Cand', joined_logs)
+
+    def test_audit_reminder_recipients_reports_additional_mappings_and_safe_skips(self):
+        valid_sub = User.objects.create_user(
+            email='audit.extra.sub@example.test',
+            password='password123',
+            full_name='Audit Extra Sub',
+            role=Role.SUB_LEAD,
+            is_active=True,
+        )
+        sm_user = User.objects.create_user(
+            email='audit.extra.sm@example.test',
+            password='password123',
+            full_name='Audit Extra SM',
+            role=Role.SENIOR_MANAGER,
+            is_active=True,
+        )
+        unowned_team = Team.objects.create(name='Audit Extra Team', team_lead=None)
+
+        config = {
+            '999999': [valid_sub.email],
+            str(self.team_alpha.id): [valid_sub.email],
+            str(unowned_team.id): [valid_sub.email, sm_user.email, 'unknown.extra@example.test'],
+        }
+        with override_settings(TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON=json.dumps(config)):
+            audit = audit_reminder_recipients()
+
+        # lead1 (Alpha, Beta, Gamma), lead2 (Zero), valid_sub (Alpha, Audit Extra Team) => 6 unique pairs, 3 recipients
+        self.assertEqual(audit['valid_association_count'], 6)
+        self.assertEqual(audit['distinct_recipient_count'], 3)
+        self.assertEqual(audit['invalid_team_count'], 1)  # self.team_inactive only
+        self.assertEqual(
+            audit['recipients'],
+            {
+                'audit.extra.sub@example.test': ['Alpha Squad', 'Audit Extra Team'],
+                'lead1@example.test': ['Alpha Squad', 'Beta Squad', 'Gamma Squad'],
+                'lead2@example.test': ['Zero Squad'],
+            },
+        )
+        self.assertEqual(
+            audit['valid_additional_mappings'],
+            [
+                {
+                    'team_id': self.team_alpha.id,
+                    'team_name': 'Alpha Squad',
+                    'recipient_email': 'audit.extra.sub@example.test',
+                    'role': Role.SUB_LEAD,
+                },
+                {
+                    'team_id': unowned_team.id,
+                    'team_name': 'Audit Extra Team',
+                    'recipient_email': 'audit.extra.sub@example.test',
+                    'role': Role.SUB_LEAD,
+                },
+            ],
+        )
+        self.assertEqual(
+            audit['skipped_additional_mappings'],
+            [
+                {'team_id': 999999, 'reason': 'team_not_found'},
+                {'team_id': unowned_team.id, 'reason': 'ineligible_role'},
+                {'team_id': unowned_team.id, 'reason': 'user_not_found'},
+            ],
+        )
+
+    def test_send_task_prevents_duplicate_email_to_same_recipient_in_one_run(self):
+        dup_sub = User.objects.create_user(
+            email='dup.guard@example.test',
+            password='password123',
+            full_name='Dup Guard',
+            role=Role.SUB_LEAD,
+            is_active=True,
+        )
+        forged_summaries = [
+            {
+                'lead': dup_sub,
+                'lead_email': dup_sub.email,
+                'date_range': '11\u201315 Dec 2026',
+                'rows': [('Alpha Squad', 'Submitted', 1)],
+            },
+            {
+                'lead': dup_sub,
+                'lead_email': dup_sub.email.upper(),
+                'date_range': '11\u201315 Dec 2026',
+                'rows': [('Beta Squad', 'Submitted', 2)],
+            },
+        ]
+
+        with patch(
+            'applications.tasks.build_team_lead_submitted_reminder_summaries',
+            return_value=forged_summaries,
+        ):
+            result = send_team_lead_submitted_reminder_task(reference_time=self.ref_time)
+
+        self.assertEqual(result['emails_sent'], 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['dup.guard@example.test'])

@@ -1,6 +1,7 @@
 from collections import defaultdict
 import datetime
 import html
+import json
 import logging
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -185,34 +186,177 @@ def _is_eligible_reminder_lead(lead):
     return getattr(lead, 'role', None) in ALLOWED_REMINDER_LEAD_ROLES
 
 
+def _resolve_additional_reminder_recipients(all_teams_by_id=None, log_warnings=True):
+    """
+    Resolve configured TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON entries against the
+    live User and Team tables. Only active TEAM_LEAD or SUB_LEAD users with non-blank
+    matching emails are included. Logs safe warnings (team ID and reason only) when skipped.
+    """
+    from teams.models import Team
+    from users.models import User
+
+    raw_config = getattr(settings, 'TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON', '{}')
+    if raw_config is None or (isinstance(raw_config, str) and not raw_config.strip()):
+        parsed = {}
+    elif isinstance(raw_config, dict):
+        parsed = raw_config
+    elif isinstance(raw_config, str):
+        try:
+            parsed = json.loads(raw_config)
+        except (ValueError, TypeError):
+            if log_warnings:
+                logger.warning(
+                    "[TEAM-LEAD-REMINDER] Invalid TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON syntax; skipping additional recipients."
+                )
+            return {}, [], [{'team_id': None, 'reason': 'invalid_json'}]
+    else:
+        if log_warnings:
+            logger.warning(
+                "[TEAM-LEAD-REMINDER] Unsupported type for TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON; skipping additional recipients."
+            )
+        return {}, [], [{'team_id': None, 'reason': 'invalid_config_type'}]
+
+    if not isinstance(parsed, dict):
+        if log_warnings:
+            logger.warning(
+                "[TEAM-LEAD-REMINDER] TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON must map team IDs to email lists."
+            )
+        return {}, [], [{'team_id': None, 'reason': 'invalid_config_root'}]
+
+    teams_by_id = all_teams_by_id
+    if teams_by_id is None:
+        teams_by_id = {
+            team.id: team
+            for team in Team.objects.select_related('team_lead').order_by('name', 'id')
+        }
+
+    users_by_email = {}
+    for user in User.objects.all():
+        user_email = (getattr(user, 'email', '') or '').strip().lower()
+        if user_email:
+            users_by_email[user_email] = user
+
+    valid_by_team_id = defaultdict(list)
+    valid_mappings = []
+    skipped_mappings = []
+
+    def _skip(team_id_val, reason):
+        skipped_mappings.append({'team_id': team_id_val, 'reason': reason})
+        if log_warnings:
+            logger.warning(
+                f"[TEAM-LEAD-REMINDER] Skipping additional recipient for team_id={team_id_val}: reason={reason}"
+            )
+
+    for raw_team_id, configured_emails in parsed.items():
+        try:
+            team_id = int(str(raw_team_id).strip())
+        except (ValueError, TypeError):
+            _skip(str(raw_team_id), 'invalid_team_id')
+            continue
+
+        team = teams_by_id.get(team_id)
+        if team is None:
+            _skip(team_id, 'team_not_found')
+            continue
+
+        if isinstance(configured_emails, str):
+            email_entries = [configured_emails]
+        elif isinstance(configured_emails, (list, tuple)):
+            email_entries = list(configured_emails)
+        else:
+            _skip(team_id, 'invalid_recipient_list')
+            continue
+
+        seen_team_emails = set()
+        for entry in email_entries:
+            if not isinstance(entry, str) or not entry.strip():
+                _skip(team_id, 'blank_email')
+                continue
+
+            norm_email = entry.strip().lower()
+            if norm_email in seen_team_emails:
+                continue
+            seen_team_emails.add(norm_email)
+
+            user = users_by_email.get(norm_email)
+            if user is None:
+                _skip(team_id, 'user_not_found')
+                continue
+
+            db_email = (getattr(user, 'email', '') or '').strip().lower()
+            if not db_email or db_email != norm_email:
+                _skip(team_id, 'blank_or_mismatched_email')
+                continue
+
+            if not getattr(user, 'is_active', False):
+                _skip(team_id, 'inactive_user')
+                continue
+
+            if getattr(user, 'role', None) not in ALLOWED_REMINDER_LEAD_ROLES:
+                _skip(team_id, 'ineligible_role')
+                continue
+
+            valid_by_team_id[team_id].append(user)
+            valid_mappings.append({
+                'team_id': team_id,
+                'team_name': team.name,
+                'recipient_email': norm_email,
+                'role': user.role,
+            })
+
+    return dict(valid_by_team_id), valid_mappings, skipped_mappings
+
+
+def _get_team_eligible_recipients(team, additional_by_team_id):
+    """Return {normalized_email: User} of active eligible TEAM_LEAD/SUB_LEAD recipients for a team."""
+    recipients = {}
+    if _is_eligible_reminder_lead(team.team_lead):
+        recipients[team.team_lead.email.strip().lower()] = team.team_lead
+    for extra_user in additional_by_team_id.get(team.id, ()):
+        if _is_eligible_reminder_lead(extra_user):
+            recipients.setdefault(extra_user.email.strip().lower(), extra_user)
+    return recipients
+
+
 def audit_reminder_recipients():
     """
-    Read-only audit of configured Team -> lead mappings for the daily reminder.
-    Returns counts and normalized recipient emails mapped to team names only.
+    Read-only audit of configured Team -> lead mappings and additional recipient overrides.
+    Returns counts, valid/skipped additional mappings, and recipient -> team names only.
     """
     from teams.models import Team
 
-    valid_association_count = 0
+    all_teams = list(Team.objects.select_related('team_lead').order_by('name', 'id'))
+    teams_by_id = {team.id: team for team in all_teams}
+    additional_by_team_id, valid_additional_mappings, skipped_additional_mappings = (
+        _resolve_additional_reminder_recipients(all_teams_by_id=teams_by_id, log_warnings=False)
+    )
+
+    valid_associations = set()
     invalid_team_count = 0
     recipients = defaultdict(list)
 
-    for team in Team.objects.select_related('team_lead').order_by('name', 'id'):
-        lead = team.team_lead
-        if _is_eligible_reminder_lead(lead):
-            valid_association_count += 1
-            recipients[lead.email.strip().lower()].append(team.name)
-        else:
+    for team in all_teams:
+        team_recipients = _get_team_eligible_recipients(team, additional_by_team_id)
+        if not team_recipients:
             invalid_team_count += 1
+            continue
+
+        for email in sorted(team_recipients):
+            if (email, team.id) not in valid_associations:
+                valid_associations.add((email, team.id))
+                recipients[email].append(team.name)
 
     sorted_recipients = {
         email: recipients[email]
         for email in sorted(recipients)
     }
     return {
-        'valid_association_count': valid_association_count,
+        'valid_association_count': len(valid_associations),
         'distinct_recipient_count': len(sorted_recipients),
         'invalid_team_count': invalid_team_count,
         'recipients': sorted_recipients,
+        'valid_additional_mappings': valid_additional_mappings,
+        'skipped_additional_mappings': skipped_additional_mappings,
     }
 
 
@@ -233,17 +377,19 @@ def build_team_lead_submitted_reminder_summaries(reference_time=None):
     # including the eight screening and L1/L2 statuses.
     status_order = list(ApplicationStatus.values)
 
-    teams = list(
-        Team.objects.select_related('team_lead')
-        .filter(
-            team_lead__isnull=False,
-            team_lead__is_active=True,
-            team_lead__role__in=ALLOWED_REMINDER_LEAD_ROLES,
-        )
-        .exclude(team_lead__email='')
-        .order_by('name', 'id')
+    all_teams = list(Team.objects.select_related('team_lead').order_by('name', 'id'))
+    teams_by_id = {team.id: team for team in all_teams}
+    additional_by_team_id, _valid_additional, _skipped_additional = (
+        _resolve_additional_reminder_recipients(all_teams_by_id=teams_by_id, log_warnings=True)
     )
-    teams = [team for team in teams if _is_eligible_reminder_lead(team.team_lead)]
+
+    team_recipients_map = {}
+    teams = []
+    for team in all_teams:
+        team_recipients = _get_team_eligible_recipients(team, additional_by_team_id)
+        if team_recipients:
+            teams.append(team)
+            team_recipients_map[team.id] = team_recipients
     if not teams:
         return []
 
@@ -259,7 +405,7 @@ def build_team_lead_submitted_reminder_summaries(reference_time=None):
         .values_list('id', 'candidate_name', 'status', 'assigned_employee__teams__id')
         .distinct()
     ):
-        if not (candidate_name or '').strip() or not app_status:
+        if not (candidate_name or '').strip() or not app_status or team_id not in team_recipients_map:
             continue
         candidate_rows.append((app_id, app_status, team_id))
         app_status_map[app_id] = app_status
@@ -276,34 +422,38 @@ def build_team_lead_submitted_reminder_summaries(reference_time=None):
     if not qualifying_app_ids:
         return []
 
-    team_status_app_ids = defaultdict(set)
+    seen_recipient_team_status_apps = set()
+    recipient_team_status_apps = defaultdict(set)
     for app_id, app_status, team_id in candidate_rows:
-        if app_id in qualifying_app_ids:
-            team_status_app_ids[(team_id, app_status)].add(app_id)
+        if app_id not in qualifying_app_ids:
+            continue
+        for recipient_email in team_recipients_map.get(team_id, ()):
+            dedup_key = (recipient_email, team_id, app_status, app_id)
+            if dedup_key not in seen_recipient_team_status_apps:
+                seen_recipient_team_status_apps.add(dedup_key)
+                recipient_team_status_apps[(recipient_email, team_id, app_status)].add(app_id)
 
     leads_by_key = {}
     for team in teams:
-        lead = team.team_lead
-        if not _is_eligible_reminder_lead(lead):
-            continue
+        team_recipients = team_recipients_map.get(team.id, {})
+        for recipient_email in sorted(team_recipients):
+            recipient_user = team_recipients[recipient_email]
+            team_status_rows = []
+            for app_status in status_order:
+                count = len(recipient_team_status_apps.get((recipient_email, team.id, app_status), ()))
+                if count > 0:
+                    team_status_rows.append((team.name, app_status, count))
+            if not team_status_rows:
+                continue
 
-        team_status_rows = []
-        for app_status in status_order:
-            count = len(team_status_app_ids.get((team.id, app_status), ()))
-            if count > 0:
-                team_status_rows.append((team.name, app_status, count))
-        if not team_status_rows:
-            continue
-
-        lead_key = lead.email.strip().lower()
-        if lead_key not in leads_by_key:
-            leads_by_key[lead_key] = {
-                'lead': lead,
-                'lead_email': lead_key,
-                'date_range': date_range_label,
-                'rows': [],
-            }
-        leads_by_key[lead_key]['rows'].extend(team_status_rows)
+            if recipient_email not in leads_by_key:
+                leads_by_key[recipient_email] = {
+                    'lead': recipient_user,
+                    'lead_email': recipient_email,
+                    'date_range': date_range_label,
+                    'rows': [],
+                }
+            leads_by_key[recipient_email]['rows'].extend(team_status_rows)
 
     return [leads_by_key[key] for key in sorted(leads_by_key)]
 
@@ -388,6 +538,8 @@ def send_team_lead_submitted_reminder_task(reference_time=None):
     teams_reported = 0
     rows_reported = 0
 
+    sent_recipients = set()
+
     for summary in summaries:
         lead = summary.get('lead')
         recipient_email = (summary.get('lead_email') or '').strip().lower()
@@ -402,6 +554,11 @@ def send_team_lead_submitted_reminder_task(reference_time=None):
             continue
 
         recipient_email = lead.email.strip().lower()
+        if recipient_email in sent_recipients:
+            logger.warning(f"[TEAM-LEAD-REMINDER] Skipping duplicate reminder send for {recipient_email}")
+            continue
+        sent_recipients.add(recipient_email)
+
         rows = summary['rows']
         subject, text_body, html_body = format_team_lead_submitted_reminder_email(
             rows,

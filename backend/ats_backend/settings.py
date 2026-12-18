@@ -200,6 +200,13 @@ CELERY_BEAT_SCHEDULE = {
 }
 CELERY_TIMEZONE = TIME_ZONE
 
+# Additional eligible TEAM_LEAD / SUB_LEAD reminder recipients mapped by Team ID (JSON)
+# Example: '{"23":["lead@example.com"],"38":["sublead@example.com"]}'
+TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON = os.getenv(
+    'TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON',
+    '{}',
+)
+
 # Cache Configuration (Redis)
 CACHES = {
     'default': {
