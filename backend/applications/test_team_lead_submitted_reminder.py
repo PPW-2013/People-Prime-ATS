@@ -1321,61 +1321,60 @@ class TeamLeadSubmittedReminderTests(TestCase):
 
     def test_all_ten_additional_recipient_mappings_deliver_summaries_alongside_team_lead(self):
         ten_specs = [
-            (23, 'Team 23', 'add.23@example.test', Role.TEAM_LEAD),
-            (38, 'Team 38', 'add.38@example.test', Role.TEAM_LEAD),
-            (40, 'Team 40', 'add.40@example.test', Role.SUB_LEAD),
-            (8, 'Team 8', 'add.8@example.test', Role.SUB_LEAD),
-            (9, 'Team 9', 'add.9@example.test', Role.SUB_LEAD),
-            (27, 'Team 27', 'add.27@example.test', Role.SUB_LEAD),
-            (25, 'Team 25', 'add.25@example.test', Role.SUB_LEAD),
-            (41, 'Team 41', 'add.41@example.test', Role.SUB_LEAD),
-            (20, 'Team 20', 'add.20@example.test', Role.TEAM_LEAD),
-            (22, 'Team 22', 'add.22@example.test', Role.TEAM_LEAD),
+            ('Additional Team 01', 'add.01@example.test', Role.TEAM_LEAD),
+            ('Additional Team 02', 'add.02@example.test', Role.TEAM_LEAD),
+            ('Additional Team 03', 'add.03@example.test', Role.SUB_LEAD),
+            ('Additional Team 04', 'add.04@example.test', Role.SUB_LEAD),
+            ('Additional Team 05', 'add.05@example.test', Role.SUB_LEAD),
+            ('Additional Team 06', 'add.06@example.test', Role.SUB_LEAD),
+            ('Additional Team 07', 'add.07@example.test', Role.SUB_LEAD),
+            ('Additional Team 08', 'add.08@example.test', Role.SUB_LEAD),
+            ('Additional Team 09', 'add.09@example.test', Role.TEAM_LEAD),
+            ('Additional Team 10', 'add.10@example.test', Role.TEAM_LEAD),
         ]
 
         configured_owner_tl = User.objects.create_user(
-            email='configured.owner23@example.test',
+            email='configured.owner01@example.test',
             password='password123',
-            full_name='Configured Owner 23',
+            full_name='Configured Owner 01',
             role=Role.TEAM_LEAD,
             is_active=True,
         )
         ineligible_sm_owner = User.objects.create_user(
-            email='ineligible.sm38@example.test',
+            email='ineligible.sm02@example.test',
             password='password123',
-            full_name='Ineligible SM 38',
+            full_name='Ineligible SM 02',
             role=Role.SENIOR_MANAGER,
             is_active=True,
         )
 
         config_map = {}
-        for idx, (tid, tname, remail, rrole) in enumerate(ten_specs):
-            add_user = User.objects.create_user(
+        for idx, (tname, remail, rrole) in enumerate(ten_specs):
+            User.objects.create_user(
                 email=remail,
                 password='password123',
-                full_name=f'Additional {tid}',
+                full_name=f'Additional {idx + 1}',
                 role=rrole,
                 is_active=True,
             )
             owner = None
-            if tid == 23:
+            if idx == 0:
                 owner = configured_owner_tl
-            elif tid == 38:
+            elif idx == 1:
                 owner = ineligible_sm_owner
 
-            team_obj = Team(id=tid, name=tname, team_lead=owner)
-            team_obj.save(force_insert=True)
+            team_obj = Team.objects.create(name=tname, team_lead=owner)
 
             member = User.objects.create_user(
-                email=f'member.t{tid}@example.test',
+                email=f'member.t{idx + 1}@example.test',
                 password='password123',
-                full_name=f'Member {tid}',
+                full_name=f'Member {idx + 1}',
                 role=Role.ASSOCIATE_ANALYST,
                 is_active=True,
             )
             member.teams.add(team_obj)
             self._create_app(
-                candidate_name=f'Cand Team {tid}',
+                candidate_name=f'Cand Team {idx + 1}',
                 assigned_employee=member,
                 status=ApplicationStatus.SUBMITTED if idx % 2 == 0 else ApplicationStatus.L1_SELECTED,
                 submitted_at_list=[ist_dt(2026, 12, 14, 10, 0, 0)],
@@ -1385,35 +1384,47 @@ class TeamLeadSubmittedReminderTests(TestCase):
                     else None
                 ),
             )
-            config_map[str(tid)] = [remail]
+            config_map[str(team_obj.pk)] = [remail]
 
+        self.assertEqual(len(config_map), 10)
         with override_settings(TEAM_LEAD_REMINDER_ADDITIONAL_RECIPIENTS_JSON=json.dumps(config_map)):
             result = send_team_lead_submitted_reminder_task(reference_time=self.ref_time)
 
-        # 10 additional recipients + 1 eligible configured Team.team_lead owner (Team 23); SM on Team 38 excluded.
+        # 10 additional recipients + 1 eligible configured Team.team_lead owner (Team 01); SM on Team 02 excluded.
         self.assertEqual(result['emails_sent'], 11)
         self.assertEqual(len(mail.outbox), 11)
         by_recipient = {msg.to[0]: msg for msg in mail.outbox}
-        expected_recipients = {remail for _tid, _tname, remail, _rrole in ten_specs} | {
-            'configured.owner23@example.test'
+        expected_recipients = {remail for _tname, remail, _rrole in ten_specs} | {
+            'configured.owner01@example.test'
         }
         self.assertEqual(set(by_recipient.keys()), expected_recipients)
-        self.assertNotIn('ineligible.sm38@example.test', by_recipient)
+        self.assertNotIn('ineligible.sm02@example.test', by_recipient)
 
-        # Verify Team 23 was delivered identically to both configured lead and additional recipient
-        for recipient in ('configured.owner23@example.test', 'add.23@example.test'):
+        # Verify all 10 additional recipients received their mapped team/status rows
+        for idx, (tname, remail, _rrole) in enumerate(ten_specs):
+            expected_status = 'Submitted' if idx % 2 == 0 else 'L1 selected'
+            msg = by_recipient[remail]
+            html_part, mime = msg.alternatives[0]
+            self.assertEqual(mime, 'text/html')
+            self.assertIn(f'Team Name: {tname}', msg.body)
+            self.assertIn(f'Applicant Status: {expected_status}', msg.body)
+            self.assertIn(f'>{tname}</td>', html_part)
+            self.assertIn(f'>{expected_status}</td>', html_part)
+
+        # Verify Team 01 was delivered identically to both configured lead and additional recipient
+        for recipient in ('configured.owner01@example.test', 'add.01@example.test'):
             msg = by_recipient[recipient]
             html_part, mime = msg.alternatives[0]
             self.assertEqual(mime, 'text/html')
-            self.assertIn('Team Name: Team 23', msg.body)
-            self.assertIn('>Team 23</td>', html_part)
+            self.assertIn('Team Name: Additional Team 01', msg.body)
+            self.assertIn('>Additional Team 01</td>', html_part)
             self.assertIn('>Submitted</td>', html_part)
 
-        # Verify Team 38 additional recipient still receives Team 38 even with ineligible SM Team.team_lead
-        msg_38 = by_recipient['add.38@example.test']
-        self.assertIn('Team Name: Team 38', msg_38.body)
-        self.assertIn('Applicant Status: L1 selected', msg_38.body)
-        self.assertIn('>Team 38</td>', msg_38.alternatives[0][0])
+        # Verify Team 02 additional recipient still receives Team 02 even with ineligible SM Team.team_lead
+        msg_02 = by_recipient['add.02@example.test']
+        self.assertIn('Team Name: Additional Team 02', msg_02.body)
+        self.assertIn('Applicant Status: L1 selected', msg_02.body)
+        self.assertIn('>Additional Team 02</td>', msg_02.alternatives[0][0])
 
     def test_additional_recipient_multi_team_combined_and_configured_lead_deduplicated(self):
         combo_sub = User.objects.create_user(
